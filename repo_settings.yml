@@ -1,0 +1,53 @@
+# The settings baseline for J's repos, applied by tools/repo_settings.py in the refresh workflow's `settings` job.
+# GitHub copies files from a template but not settings; this replaces the hand checklist in sprint_template's CLAUDE.md.
+#
+# Safety:
+# - mode: report changes nothing. mode: apply changes only what this file lists, and only on repos created on or
+#   after apply_since (older repos J set by hand; they're reported, never touched) or named in apply_also.
+# - Never: delete anything, change visibility, edit an existing ruleset, or change an existing Pages source
+#   (the homepage is served from a branch; switching it would take the site down). Those are reported only.
+# - Repos in never_touch are skipped entirely: the refresh pushes straight to their main branch, so a
+#   require-a-PR ruleset would break it.
+# - The public log prints counts, plus names of public repos only (public names are public anyway).
+mode: report                 # report | apply
+apply_since: 2026-11-29      # repos created on/after this date (UTC) get the baseline applied
+apply_also: []               # older public repos to bring under the baseline too, by name
+never_touch: [index, november_sprint, leftbrain847.github.io]
+skip_archived: true
+skip_forks: true
+
+actions:                     # PUT /repos/{repo}/actions/permissions
+  enabled: true
+  allowed_actions: all
+  sha_pinning_required: true
+workflow:                    # PUT /repos/{repo}/actions/permissions/workflow
+  default_workflow_permissions: read
+  can_approve_pull_request_reviews: false
+fork_pr_approval: all_external_contributors   # PUT .../actions/permissions/fork-pr-contributor-approval (public repos)
+log_retention_days: 1        # PUT .../actions/permissions/artifact-and-log-retention
+
+security:                    # public repos: all four; private repos on the free plan: Dependabot only
+  dependabot_alerts: true
+  dependabot_security_updates: true
+  secret_scanning: true      # public repos only (needs GitHub Advanced Security on private)
+  push_protection: true      # public repos only
+
+pages:
+  # Turned on (source: GitHub Actions) only when the repo has one of these workflow files and no Pages site yet.
+  workflow_files: [.github/workflows/pages.yml, .github/workflows/deploy.yml]
+
+ruleset:                     # created on public repos that have no ruleset with this name; never edited
+  name: protect_main
+  target: branch
+  enforcement: active
+  conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}}
+  rules:
+    - {type: deletion}
+    - {type: non_fast_forward}
+    - type: pull_request
+      parameters:
+        required_approving_review_count: 0
+        dismiss_stale_reviews_on_push: false
+        require_code_owner_review: false
+        require_last_push_approval: false
+        required_review_thread_resolution: false
