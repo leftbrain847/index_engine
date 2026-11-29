@@ -7,7 +7,8 @@
 # - Never: delete anything, change visibility, edit an existing ruleset, or change an existing Pages source
 #   (the homepage is served from a branch; switching it would take the site down). Those are reported only.
 # - Repos in never_touch are skipped entirely: the refresh pushes straight to their main branch, so a
-#   require-a-PR ruleset would break it.
+#   require-a-PR ruleset would break it. Any new repo whose workflow commits to its own main belongs here too
+#   (the ruleset has no bypass actors).
 # - The public log prints counts, plus names of public repos only (public names are public anyway).
 mode: report                 # report | apply
 apply_since: 2026-11-29      # repos created on/after this date (UTC) get the baseline applied

@@ -22,11 +22,9 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 API = "https://api.github.com"
-_R = r"/repos/[\w.-]+/[\w.-]+"
+_R = r"/repos/[\w-][\w.-]*/[\w-][\w.-]*"
 ALLOWED = [   # (method, path regex): everything this tool may ever ask GitHub
     ("GET", r"/user/repos\?.*"),
     ("GET", _R + r"/actions/permissions"), ("PUT", _R + r"/actions/permissions"),
@@ -80,6 +78,8 @@ class Api:
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
             raise HttpError(e.code) from None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            raise HttpError(0) from None   # network trouble: a failure, and never a message with a repo in it
 
 
 @dataclass
@@ -94,7 +94,11 @@ class Result:
 
 
 def load(path: Path = ROOT / "repo_settings.yml") -> dict:
-    return yaml.safe_load(path.read_text())
+    """Read the YAML baseline. Only the compile step (no token in its environment) imports yaml."""
+    import yaml
+    cfg = yaml.safe_load(path.read_text())
+    cfg["apply_since"] = str(cfg["apply_since"])
+    return cfg
 
 
 def list_repos(api: Api) -> list[dict]:
@@ -118,9 +122,9 @@ def check_repo(api: Api, repo: dict, cfg: dict) -> Result:
         try:
             have = api.call("GET", get_path)
         except HttpError as e:
-            if e.status in UNAVAILABLE:
+            if e.status == 404:
                 return res.notes.append(f"{label}: not offered")
-            return res.failed.append(f"{label}: read {e}")
+            return res.failed.append(f"{label}: read {e}")   # 403 here usually means the token lacks access
         ok = is_set(have) if is_set else all(have.get(k) == v for k, v in want.items())
         if ok:
             return
@@ -133,7 +137,21 @@ def check_repo(api: Api, repo: dict, cfg: dict) -> Result:
         except HttpError as e:
             (res.notes if e.status in UNAVAILABLE else res.failed).append(f"{label}: {e}")
 
-    setting("actions", f"{base}/actions/permissions", cfg["actions"])
+    try:
+        have = api.call("GET", f"{base}/actions/permissions")
+        if not have.get("enabled"):
+            res.notes.append("actions: off in this repo, left alone")
+        elif have.get("sha_pinning_required") is not True:
+            want = {"enabled": True, "allowed_actions": have.get("allowed_actions", "all"), "sha_pinning_required": True}
+            res.drift.append("actions SHA pinning")
+            if apply:
+                try:
+                    api.call("PUT", f"{base}/actions/permissions", want)
+                    res.changed.append("actions SHA pinning")
+                except HttpError as e:
+                    (res.notes if e.status in UNAVAILABLE else res.failed).append(f"actions: {e}")
+    except HttpError as e:
+        res.failed.append(f"actions: read {e}")
     setting("workflow permissions", f"{base}/actions/permissions/workflow", cfg["workflow"])
     setting("log retention", f"{base}/actions/permissions/artifact-and-log-retention",
             {"days": cfg["log_retention_days"]})
@@ -213,7 +231,10 @@ def run(api: Api, cfg: dict) -> list[Result]:
         if repo["name"] in skip or (cfg.get("skip_archived") and repo.get("archived")) \
                 or (cfg.get("skip_forks") and repo.get("fork")):
             continue
-        out.append(check_repo(api, repo, cfg))
+        try:
+            out.append(check_repo(api, repo, cfg))
+        except Exception as e:   # one bad repo never stops the rest; the type only, so no repo name is echoed
+            out.append(Result(repo["name"], repo["private"], False, failed=[f"error: {type(e).__name__}"]))
     return out
 
 
@@ -238,19 +259,25 @@ def report(results: list[Result], mode: str) -> tuple[list[str], bool]:
                      f"{sum(len(r.changed) for r in priv)} settings set, {sum(bool(r.failed) for r in priv)} with failures")
     pub = [r for r in results if not r.private]
     lines.append(f"mode {mode}: {len(results)} repos checked ({len(pub)} public), "
-                 f"{sum(len(r.changed) for r in results)} settings set, {sum(not r.drift for r in results)} already match")
+                 f"{sum(len(r.changed) for r in results)} settings set, {sum(not r.drift and not r.failed for r in results)} already match, "
+                 f"{sum(len(r.notes) for r in results)} notes, {sum(bool(r.failed) for r in results)} with failures")
     return lines, any(r.failed for r in results)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=str(ROOT / "repo_settings.yml"))
+    ap.add_argument("--compile", action="store_true", help="print the baseline as JSON (run without the token)")
+    ap.add_argument("--baseline", help="the JSON from --compile; the step with the token reads this, not YAML")
     args = ap.parse_args(argv)
+    if args.compile:
+        print(json.dumps(load(Path(args.config))))
+        return 0
     token = os.environ.get("SETTINGS_TOKEN", "")
     if not token:
         print("::notice::SETTINGS_TOKEN not set; repo settings not checked")
         return 0
-    cfg = load(Path(args.config))
+    cfg = json.loads(Path(args.baseline).read_text()) if args.baseline else load(Path(args.config))
     try:
         results = run(Api(token), cfg)
     except HttpError as e:

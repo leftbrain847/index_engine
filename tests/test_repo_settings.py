@@ -22,8 +22,10 @@ def repo(name, private=False, created="2026-12-01T00:00:00Z", **kw):
 class Fake:
     """A GitHub that starts with every setting off, no Pages site and no ruleset, unless told otherwise."""
 
-    def __init__(self, repos, pages=(), rulesets=None, workflows=None, refuse_put=()):
+    def __init__(self, repos, pages=(), rulesets=None, workflows=None, refuse_put=(), reads=None, broken=()):
         self.repos, self.pages = repos, set(pages)
+        self.reads = reads or {}       # path suffix -> response (dict) or status (int) for GETs
+        self.broken = set(broken)      # repo names whose every call is a network error
         self.rulesets = rulesets or {}
         self.workflows = workflows or {}
         self.refuse_put = set(refuse_put)
@@ -38,6 +40,15 @@ class Fake:
         if path.startswith("/user/repos"):
             return self.repos
         name = path.split("/")[3]
+        if name in self.broken:
+            raise rs.HttpError(0)
+        for suffix, resp in self.reads.items():
+            if path.endswith(suffix):
+                if isinstance(resp, int):
+                    raise rs.HttpError(resp)
+                return resp
+        if path.endswith("/actions/permissions"):
+            return {"enabled": True, "allowed_actions": "all", "sha_pinning_required": False}
         if path.endswith("/vulnerability-alerts"):
             raise rs.HttpError(404)
         if path.endswith("/pages"):
@@ -53,6 +64,7 @@ class Fake:
 
 def run(fake, **over):
     cfg = {**CFG, **over}
+    cfg["apply_since"] = str(cfg["apply_since"])
     return rs.run(rs.Api("t", send=fake), cfg)
 
 
@@ -148,3 +160,83 @@ def test_settings_job_holds_only_its_own_token_and_reads_no_other_repo():
     assert job.get("permissions") == {"contents": "read"}
     # the refresh job never gets the admin token
     assert "SETTINGS_TOKEN" not in yaml.safe_dump(REFRESH["jobs"]["refresh"])
+
+
+MATCHING = {
+    "/actions/permissions": {"enabled": True, "allowed_actions": "all", "sha_pinning_required": True},
+    "/actions/permissions/workflow": dict(CFG["workflow"]),
+    "/actions/permissions/artifact-and-log-retention": {"days": CFG["log_retention_days"]},
+    "/actions/permissions/fork-pr-contributor-approval": {"approval_policy": CFG["fork_pr_approval"]},
+    "/vulnerability-alerts": {},
+    "/automated-security-fixes": {"enabled": True},
+    "/j/ok": {"security_and_analysis": {"secret_scanning": {"status": "enabled"},
+                                         "secret_scanning_push_protection": {"status": "enabled"}}},
+}
+
+
+def test_a_repo_that_already_matches_gets_no_writes():
+    fake = Fake([repo("ok")], rulesets={"ok": ["protect_main"]}, reads=MATCHING)
+    (r,) = run(fake, mode="apply")
+    assert fake.writes == [] and not r.drift and not r.failed
+    lines, failed = rs.report([r], "apply")
+    assert not failed and "1 already match" in lines[-1]
+
+
+def test_a_token_without_access_fails_loudly_not_already_matches():
+    fake = Fake([repo("a")], reads={"/actions/permissions": 403, "/actions/permissions/workflow": 403})
+    (r,) = run(fake, mode="apply")
+    assert r.failed
+    lines, failed = rs.report([r], "apply")
+    assert failed and "0 already match" in lines[-1]
+
+
+def test_actions_switched_off_or_narrowed_are_left_alone():
+    off = Fake([repo("a")], reads={"/actions/permissions": {"enabled": False, "allowed_actions": "all"}})
+    run(off, mode="apply")
+    assert not any(p.endswith("/actions/permissions") for _, p in off.writes)
+    narrow = Fake([repo("b")], reads={"/actions/permissions": {"enabled": True, "allowed_actions": "selected",
+                                                               "sha_pinning_required": False}})
+    sent = []
+    api = rs.Api("t", send=lambda m, p, b: (sent.append((m, p, b)), narrow(m, p, b))[1])
+    rs.run(api, {**CFG, "mode": "apply", "apply_since": str(CFG["apply_since"])})
+    (body,) = [b for m, p, b in sent if m == "PUT" and p.endswith("/actions/permissions")]
+    assert body["allowed_actions"] == "selected" and body["sha_pinning_required"] is True
+
+
+def test_one_broken_repo_never_stops_the_rest():
+    fake = Fake([repo("bad"), repo("good")], broken={"bad"})
+    results = {r.name: r for r in run(fake, mode="apply")}
+    assert results["bad"].failed and results["good"].changed
+
+
+def test_paths_with_dot_segments_are_refused():
+    api = rs.Api("t", send=lambda *a: {})
+    for path in ("/repos/../x/rulesets", "/repos/j/../rulesets", "/repos/j/./pages"):
+        with pytest.raises(rs.Refused):
+            api.call("GET", path)
+
+
+def test_settings_job_only_runs_from_main_with_a_main_only_environment():
+    job = REFRESH["jobs"]["settings"]
+    assert job["environment"] == "repo_settings"
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+
+
+def test_the_step_with_the_token_runs_stdlib_only_python():
+    steps = REFRESH["jobs"]["settings"]["steps"]
+    with_token = [st for st in steps if "SETTINGS_TOKEN" in str(st.get("env"))]
+    assert len(with_token) == 1
+    assert with_token[0]["run"].startswith("python -I -S tools/repo_settings.py --baseline")
+    assert not any("pip" in str(st.get("run")) for st in with_token)
+
+
+def test_compiled_baseline_runs_without_site_packages(tmp_path):
+    import json, os, subprocess
+    out = subprocess.run([sys.executable, str(ROOT / "tools/repo_settings.py"), "--compile"],
+                         capture_output=True, text=True, check=True).stdout
+    (tmp_path / "b.json").write_text(out)
+    assert json.loads(out)["mode"] in ("report", "apply")
+    env = {k: v for k, v in os.environ.items() if k != "SETTINGS_TOKEN"}
+    r = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "tools/repo_settings.py"), "--baseline",
+                        str(tmp_path / "b.json")], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and "not set" in r.stdout

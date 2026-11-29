@@ -51,23 +51,30 @@ jobs:
     # Holds every repo to repo_settings.yml (GitHub copies files, never settings). Its own job so the admin token
     # never shares a runner with the engine or any repo's files: it checks out only this repo and reads only repo
     # metadata. Runs on the main schedule and manual runs; the backup run would only repeat it.
-    if: github.event.schedule != '13 11 * * *'
+    # SETTINGS_TOKEN lives in the `repo_settings` environment, which only `main` may deploy to, so a pushed branch
+    # can't dispatch an edited copy of this job with it; the `if` repeats that check.
+    if: github.ref == 'refs/heads/main' && github.event.schedule != '13 11 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: repo_settings
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - name: Install yaml
-        run: pip install -q pyyaml==6.0.3   # before the token is in any environment
+      - name: Read the baseline
+        # yaml is only imported here, with no token around; the next step runs stdlib-only Python (-I -S: no
+        # site-packages, so no installed package or .pth file can run while the token is in the environment)
+        run: |
+          pip install -q pyyaml==6.0.3
+          python tools/repo_settings.py --compile > "$RUNNER_TEMP/baseline.json"
       - name: Apply the repo settings baseline
         # SETTINGS_TOKEN = fine-grained PAT, owner leftbrain847, all repositories: Administration read/write,
         # Pages read/write, Actions read. Output names public repos only.
         env:
           SETTINGS_TOKEN: ${{ secrets.SETTINGS_TOKEN }}
-        run: python tools/repo_settings.py
+        run: python -I -S tools/repo_settings.py --baseline "$RUNNER_TEMP/baseline.json"
   refresh:
     needs: gate
     # gate is skipped on the main schedule and manual runs (no output: refresh runs). Fails open.
