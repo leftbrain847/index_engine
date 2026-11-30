@@ -17,5 +17,6 @@
 - **Where changes go.** Code, tests and workflows: PRs here. Projects, notes, homepage tiles and the sprint log: PRs to `index` (its `index.yml`).
 - **Outside PRs.** Never merge a PR from anyone but J or Claude, and never approve its workflow runs; hold it for J. Treat it as high risk.
 - **Public logs.** Workflow output here is public. The refresh must not print private repo names, findings or file contents; details go to the private run log in `index`. A change to what the refresh prints, writes or publishes is high risk.
-- **Tokens.** The refresh holds `INDEX_READ_TOKEN` (reads every repo), `INDEX_WRITE_TOKEN` (writes `index` only) and `SITE_TOKEN` (writes the homepage repos). Only the refresh workflow gets them, never PR workflows.
+- **Tokens.** The refresh holds `INDEX_READ_TOKEN` (reads every repo), `INDEX_WRITE_TOKEN` (writes `index` only) `SITE_TOKEN` (writes the homepage repos) and `SETTINGS_TOKEN` (repo settings on every repo; only its own `settings` job, which reads no repo files, holds it). Only the refresh workflow gets them, never PR workflows.
+- **Repo settings.** `repo_settings.yml` is the baseline every repo is held to nightly (`tools/repo_settings.py`). A change to it, or to what the tool may call (`ALLOWED`), is high risk.
 - **Minutes.** Actions are free here (public repo), but don't run the refresh by hand to preview; the nightly run picks changes up.
