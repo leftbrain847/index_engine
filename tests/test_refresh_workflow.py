@@ -36,9 +36,13 @@ def test_refresh_never_runs_code_from_a_pull_request():
 
 
 def test_secrets_appear_only_in_the_refresh_workflow():
+    """Refresh holds the index tokens; the manual repo-settings workflow holds SETTINGS_TOKEN and nothing else."""
     for wf in WF_DIR.glob("*.yml"):
-        if wf.name != "refresh.yml":
-            assert "secrets." not in wf.read_text(), wf.name
+        text = wf.read_text()
+        if wf.name == "settings.yml":
+            assert set(re.findall(r"secrets\.(\w+)", text)) == {"SETTINGS_TOKEN"}, wf.name
+        elif wf.name != "refresh.yml":
+            assert "secrets." not in text, wf.name
 
 
 def test_every_action_is_pinned_to_a_commit():
