@@ -151,7 +151,7 @@ def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[st
         try:   # evidence only: a page too heavy to screenshot (3D in a GPU-less browser) is noted, not a crash of the whole check
             page.screenshot(path=str(HERE / "uat" / f"{shot or name}·{vp_name}.png"))
         except Exception as e:   # playwright's TimeoutError and kin
-            add("screenshot-timeout", str(e).splitlines()[0][:120], vp_name)
+            add("screenshot-timeout", ((str(e).splitlines() or [type(e).__name__])[0])[:120], vp_name)
         ctx.close()
     # same problem at several viewports = one issue
     merged: dict[str, dict] = {}
