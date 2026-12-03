@@ -73,8 +73,9 @@ def as_artifact_host(html: str) -> str:
 
 
 def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[str, str], offline: bool = False,
-            on_request=None, shot: str | None = None) -> list[dict]:
-    """on_request(url, resource_type) sees every request, including ones a tap triggers (the publish gate uses it)."""
+            on_request=None, shot: str | None = None, titles: tuple[str, ...] = ()) -> list[dict]:
+    """on_request(url, resource_type) sees every request, including ones a tap triggers (the publish gate uses it).
+    titles: other page titles that also count as right (a living version is titled with the bare project name)."""
     C, issues = cfg["checks"], []
     add = lambda chk, detail, vp: issues.append({"check": chk, "severity": C[chk]["severity"], "title": C[chk]["title"],
                                                   "detail": detail, "viewport": vp})
@@ -146,7 +147,7 @@ def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[st
         if extra:
             add("external-hosts", ", ".join(extra), vp_name)
         title = page.title()
-        if vp_name == "phone" and title.strip() != name:
+        if vp_name == "phone" and title.strip() not in (name, *titles):
             add("title-mismatch", f"title is \"{title[:60]}\"", vp_name)
         try:   # evidence only: a page too heavy to screenshot (3D in a GPU-less browser) is noted, not a crash of the whole check
             page.screenshot(path=str(HERE / "uat" / f"{shot or name}·{vp_name}.png"))
@@ -251,7 +252,7 @@ def main(argv: list[str]) -> None:
     def prepare(rec: dict, html: str, e: dict, label: str) -> None:
         rec["viewed_as"] = "artifact" if runs_as_artifact(e) and cfg.get("emulate_artifact_host", True) else "file"
         page = as_artifact_host(html) if rec["viewed_as"] == "artifact" else html
-        rec["fingerprint"] = fingerprint(page, label, cfg, shims, offline)
+        rec["fingerprint"] = fingerprint(page, "|".join([label, *rec.get("titles", ())]), cfg, shims, offline)
         if (old := seen.get(rec["fingerprint"])):
             rec.update(issues=old["issues"], status=old["status"], tested_on=old["tested_on"], cached=True)
             return
@@ -271,7 +272,8 @@ def main(argv: list[str]) -> None:
             prepare(entry, html, e, name)
         results.append(entry)
         if e.get("latest_file"):   # the finished product, checked the same way before the public site links it
-            lt = {"name": name, "repo": e.get("repo"), "file": e["latest_file"], "issues": [], "status": "error"}
+            lt = {"name": name, "repo": e.get("repo"), "file": e["latest_file"], "issues": [], "status": "error",
+                  "titles": [e["project"]]}   # a living version is titled with the project name, not the dated day
             if (html := read_file(scan, e["repo"], e["latest_file"])) is None:
                 lt["note"] = f"{e['latest_file']} not found in {e['repo']}"
             else:
@@ -281,7 +283,7 @@ def main(argv: list[str]) -> None:
     def run(browser, job):
         rec, f, label = job
         try:
-            issues = run_one(browser, f, rec["name"], cfg, shims, offline, shot=label)
+            issues = run_one(browser, f, rec["name"], cfg, shims, offline, shot=label, titles=tuple(rec.get("titles", ())))
         except Exception as ex:   # one broken page is recorded as an error (never reused), not the whole run lost
             return [], "error", f"UAT crashed: {str(ex)[:160]}"
         worst = max((SEV_RANK[i["severity"]] for i in issues), default=0)
