@@ -32,3 +32,4 @@ checks:
   no-viewport-meta:   {severity: medium,   title: "No mobile viewport tag"}
   slow-load:          {severity: low,      title: "Slow to load", max_ms: 3000}
   title-mismatch:     {severity: low,      title: "Page title doesn't match the dated name"}
+  screenshot-timeout: {severity: low,      title: "Screenshot timed out (heavy page)"}

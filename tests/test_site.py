@@ -702,3 +702,14 @@ def test_collection_pages_link_builds_from_their_own_depth(tmp_path):
         finally:
             b.close()
 
+
+
+def test_screenshot_timeout_is_a_low_issue_not_a_crash():
+    """A page too heavy to screenshot is recorded as a low-severity issue; uat.run_one catches it."""
+    import pathlib, yaml
+    here = pathlib.Path(__file__).resolve().parent.parent
+    checks = yaml.safe_load((here / "uat.yml").read_text())
+    kinds = checks.get("checks", checks)
+    assert kinds["screenshot-timeout"]["severity"] == "low"
+    src = (here / "uat.py").read_text()
+    assert 'add("screenshot-timeout"' in src
