@@ -10,9 +10,9 @@
 #   require-a-PR ruleset would break it. Any new repo whose workflow commits to its own main belongs here too
 #   (the ruleset has no bypass actors).
 # - The public log prints counts, plus names of public repos only (public names are public anyway).
-mode: report                 # report | apply
+mode: apply                  # report | apply
 apply_since: 2026-11-29      # repos created on/after this date (UTC) get the baseline applied
-apply_also: []               # older public repos to bring under the baseline too, by name
+apply_also: [kart_roku]      # older public repos to bring under the baseline too, by name
 never_touch: [index, november_sprint, leftbrain847.github.io]
 skip_archived: true
 skip_forks: true
