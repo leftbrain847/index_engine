@@ -29,12 +29,17 @@ def _mismatch(tmp_path, title, titles=()):
     return any(i["check"] == "title-mismatch" for i in issues)
 
 
-def test_living_version_title_is_accepted(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_living_version_title_is_accepted(tmp_path):
     assert not _mismatch(tmp_path, "Kart", titles=("Kart",))
 
 
-def test_day_page_still_needs_the_dated_title(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+def test_day_page_still_needs_the_dated_title(tmp_path):
     assert _mismatch(tmp_path, "Kart")
     assert not _mismatch(tmp_path, "2026-11-23 - Kart")
+
+
+def test_latest_records_are_wired_to_the_project_title():
+    """main() must give latest records the bare project title and pass it to run_one (caught a dropped line before)."""
+    src = (Path(uat.__file__).parent / "uat.py").read_text()
+    assert '"titles": [e["project"]]' in src
+    assert 'titles=tuple(rec.get("titles", ()))' in src
