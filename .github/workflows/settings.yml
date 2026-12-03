@@ -1,0 +1,54 @@
+# Applies repo_settings.yml to a repo J just created (GitHub copies files from a template, never settings).
+# Manual only: Actions -> repo-settings -> Run workflow, right after creating a repo. Nothing runs it on a schedule,
+# so SETTINGS_TOKEN (admin on every repo) is in use only on a run J started and then approved.
+# SETTINGS_TOKEN lives in the `repo_settings` environment: main may deploy to it, and J is its required reviewer,
+# so a pushed branch can't use it and a merged change can't use it without J's tap. The `if` repeats the main check.
+# Its own workflow and job so the token never shares a runner with the engine or any repo's files: it checks out only
+# this repo and reads only repo metadata. Output names public repos only; run inputs are public, so leave `repo`
+# blank for a private repo (blank = repos created in the last 3 days).
+name: repo-settings
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Repo name (public repos only; blank = every repo created in the last 3 days)"
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: repo-settings
+  cancel-in-progress: false
+
+jobs:
+  settings:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: repo_settings
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Read the baseline
+        # yaml is only imported here, with no token around; the next step runs stdlib-only Python (-I -S: no
+        # site-packages, so no installed package or .pth file can run while the token is in the environment)
+        run: |
+          pip install -q pyyaml==6.0.3
+          python tools/repo_settings.py --compile > "$RUNNER_TEMP/baseline.json"
+      - name: Apply the repo settings baseline
+        # SETTINGS_TOKEN = fine-grained PAT, owner leftbrain847, all repositories, 90-day expiry: Administration
+        # read/write, Pages read/write, Actions read. The input reaches the tool as an env value, never as shell text.
+        env:
+          SETTINGS_TOKEN: ${{ secrets.SETTINGS_TOKEN }}
+          REPO: ${{ inputs.repo }}
+        run: |
+          if [ -n "$REPO" ]; then
+            python -I -S tools/repo_settings.py --baseline "$RUNNER_TEMP/baseline.json" --only "$REPO"
+          else
+            python -I -S tools/repo_settings.py --baseline "$RUNNER_TEMP/baseline.json" --new-days 3
+          fi

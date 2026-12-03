@@ -1,4 +1,7 @@
-# The settings baseline for J's repos, applied by tools/repo_settings.py in the refresh workflow's `settings` job.
+# The settings baseline for J's repos, applied by tools/repo_settings.py in the manual `repo-settings` workflow
+# (.github/workflows/settings.yml), which J runs right after creating a repo. Nothing runs it on a schedule.
+# A run targets one named repo (--only) or the repos created in the last 3 days (--new-days 3); those get the baseline
+# whatever apply_since says. apply_since / apply_also only matter for a run with no target (all repos).
 # GitHub copies files from a template but not settings; this replaces the hand checklist in sprint_template's CLAUDE.md.
 #
 # Safety:

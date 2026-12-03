@@ -224,10 +224,28 @@ def check_repo(api: Api, repo: dict, cfg: dict) -> Result:
     return res
 
 
-def run(api: Api, cfg: dict) -> list[Result]:
+NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def pick(repos: list[dict], only: str | None = None, new_days: int | None = None, today: str | None = None) -> list[dict]:
+    """The repos this run covers: one named repo, or those created in the last new_days days (UTC), or all."""
+    if only:
+        return [r for r in repos if r["name"].lower() == only.lower()]
+    if new_days is not None:
+        import datetime as dt
+        now = dt.date.fromisoformat(today) if today else dt.datetime.now(dt.timezone.utc).date()
+        since = (now - dt.timedelta(days=new_days)).isoformat()
+        return [r for r in repos if r["created_at"][:10] >= since]
+    return repos
+
+
+def run(api: Api, cfg: dict, only: str | None = None, new_days: int | None = None) -> list[Result]:
     skip = set(cfg.get("never_touch", []))
     out = []
-    for repo in list_repos(api):
+    targeted = only is not None or new_days is not None
+    for repo in pick(list_repos(api), only, new_days):
+        if targeted:   # a repo J picked by hand (or a brand-new one) gets the baseline whatever its creation date
+            cfg = {**cfg, "apply_also": list(cfg.get("apply_also", [])) + [repo["name"]]}
         if repo["name"] in skip or (cfg.get("skip_archived") and repo.get("archived")) \
                 or (cfg.get("skip_forks") and repo.get("fork")):
             continue
@@ -269,7 +287,15 @@ def main(argv=None) -> int:
     ap.add_argument("--config", default=str(ROOT / "repo_settings.yml"))
     ap.add_argument("--compile", action="store_true", help="print the baseline as JSON (run without the token)")
     ap.add_argument("--baseline", help="the JSON from --compile; the step with the token reads this, not YAML")
+    ap.add_argument("--only", help="check (and in apply mode, set) just this repo, by name")
+    ap.add_argument("--new-days", type=int, help="check (and in apply mode, set) repos created in the last N days")
     args = ap.parse_args(argv)
+    if args.only is not None and not NAME.match(args.only):
+        print("::error::--only must be a plain repo name")
+        return 2
+    if args.new_days is not None and not 0 <= args.new_days <= 30:
+        print("::error::--new-days must be 0..30")
+        return 2
     if args.compile:
         print(json.dumps(load(Path(args.config))))
         return 0
@@ -279,9 +305,12 @@ def main(argv=None) -> int:
         return 0
     cfg = json.loads(Path(args.baseline).read_text()) if args.baseline else load(Path(args.config))
     try:
-        results = run(Api(token), cfg)
+        results = run(Api(token), cfg, args.only, args.new_days)
     except HttpError as e:
         print(f"::error::could not list repos ({e}); check SETTINGS_TOKEN")
+        return 1
+    if args.only is not None and not results:
+        print("::error::no repo by that name, or it is in never_touch, archived or a fork")
         return 1
     lines, failed = report(results, cfg["mode"])
     print("\n".join(lines))

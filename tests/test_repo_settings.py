@@ -12,6 +12,7 @@ import repo_settings as rs  # noqa: E402
 
 CFG = rs.load()
 REFRESH = yaml.safe_load((ROOT / ".github" / "workflows" / "refresh.yml").read_text())
+SETTINGS = yaml.safe_load((ROOT / ".github" / "workflows" / "settings.yml").read_text())
 WRITES = {"PUT", "POST", "PATCH", "DELETE"}
 
 
@@ -62,10 +63,10 @@ class Fake:
         return {}
 
 
-def run(fake, **over):
+def run(fake, only=None, new_days=None, **over):
     cfg = {**CFG, **over}
     cfg["apply_since"] = str(cfg["apply_since"])
-    return rs.run(rs.Api("t", send=fake), cfg)
+    return rs.run(rs.Api("t", send=fake), cfg, only, new_days)
 
 
 def test_allowlist_refuses_deletes_visibility_and_ruleset_edits():
@@ -149,7 +150,7 @@ def test_no_token_is_a_notice_not_a_crash(monkeypatch, capsys):
 
 
 def test_settings_job_holds_only_its_own_token_and_reads_no_other_repo():
-    job = REFRESH["jobs"]["settings"]
+    job = SETTINGS["jobs"]["settings"]
     text = yaml.safe_dump(job)
     assert "SETTINGS_TOKEN" in text
     for other in ("INDEX_READ_TOKEN", "INDEX_WRITE_TOKEN", "SITE_TOKEN"):
@@ -217,16 +218,17 @@ def test_paths_with_dot_segments_are_refused():
 
 
 def test_settings_job_only_runs_from_main_with_a_main_only_environment():
-    job = REFRESH["jobs"]["settings"]
+    job = SETTINGS["jobs"]["settings"]
     assert job["environment"] == "repo_settings"
     assert "github.ref == 'refs/heads/main'" in job["if"]
 
 
 def test_the_step_with_the_token_runs_stdlib_only_python():
-    steps = REFRESH["jobs"]["settings"]["steps"]
+    steps = SETTINGS["jobs"]["settings"]["steps"]
     with_token = [st for st in steps if "SETTINGS_TOKEN" in str(st.get("env"))]
     assert len(with_token) == 1
-    assert with_token[0]["run"].startswith("python -I -S tools/repo_settings.py --baseline")
+    lines = [l.strip() for l in with_token[0]["run"].splitlines() if "repo_settings.py" in l]
+    assert lines and all(l.startswith("python -I -S tools/repo_settings.py --baseline") for l in lines)
     assert not any("pip" in str(st.get("run")) for st in with_token)
 
 
@@ -240,3 +242,41 @@ def test_compiled_baseline_runs_without_site_packages(tmp_path):
     r = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "tools/repo_settings.py"), "--baseline",
                         str(tmp_path / "b.json")], capture_output=True, text=True, env=env)
     assert r.returncode == 0 and "not set" in r.stdout
+
+
+# --- manual, targeted runs (no schedule) ---
+
+def test_the_token_never_runs_on_a_schedule():
+    assert "SETTINGS_TOKEN" not in (ROOT / ".github" / "workflows" / "refresh.yml").read_text()
+    on = SETTINGS.get("on", SETTINGS.get(True))   # yaml reads a bare `on:` key as True
+    assert set(on) == {"workflow_dispatch"}
+    users = [p.name for p in (ROOT / ".github" / "workflows").glob("*.yml") if "SETTINGS_TOKEN" in p.read_text()]
+    assert users == ["settings.yml"]
+
+
+def test_the_repo_input_reaches_the_tool_as_env_not_shell_text():
+    (step,) = [st for st in SETTINGS["jobs"]["settings"]["steps"] if "SETTINGS_TOKEN" in str(st.get("env"))]
+    assert step["env"]["REPO"] == "${{ inputs.repo }}"
+    assert "${{" not in step["run"]
+
+
+def test_only_targets_one_repo_and_applies_whatever_its_age():
+    fake = Fake([repo("old", created="2025-01-01T00:00:00Z"), repo("other")])
+    results = run(fake, only="OLD", mode="apply")
+    assert [r.name for r in results] == ["old"] and results[0].changed
+
+
+def test_new_days_targets_only_recent_repos():
+    repos = [repo("new", created="2026-12-02T09:00:00Z"), repo("old", created="2026-11-01T00:00:00Z")]
+    assert [r["name"] for r in rs.pick(repos, new_days=3, today="2026-12-03")] == ["new"]
+
+
+def test_targeted_runs_still_skip_never_touch():
+    name = CFG["never_touch"][0]
+    assert run(Fake([repo(name)]), only=name, mode="apply") == []
+
+
+def test_only_rejects_anything_but_a_plain_name(monkeypatch, capsys):
+    monkeypatch.setenv("SETTINGS_TOKEN", "t")
+    assert rs.main(["--only", "a/../b"]) == 2
+    assert rs.main(["--new-days", "99"]) == 2
