@@ -290,7 +290,7 @@ def main(argv=None) -> int:
     ap.add_argument("--only", help="check (and in apply mode, set) just this repo, by name")
     ap.add_argument("--new-days", type=int, help="check (and in apply mode, set) repos created in the last N days")
     args = ap.parse_args(argv)
-    if args.only is not None and not NAME.match(args.only):
+    if args.only is not None and not NAME.fullmatch(args.only):
         print("::error::--only must be a plain repo name")
         return 2
     if args.new_days is not None and not 0 <= args.new_days <= 30:

@@ -279,4 +279,5 @@ def test_targeted_runs_still_skip_never_touch():
 def test_only_rejects_anything_but_a_plain_name(monkeypatch, capsys):
     monkeypatch.setenv("SETTINGS_TOKEN", "t")
     assert rs.main(["--only", "a/../b"]) == 2
+    assert rs.main(["--only", "a\n"]) == 2
     assert rs.main(["--new-days", "99"]) == 2

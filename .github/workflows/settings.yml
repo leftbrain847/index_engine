@@ -4,8 +4,8 @@
 # SETTINGS_TOKEN lives in the `repo_settings` environment: main may deploy to it, and J is its required reviewer,
 # so a pushed branch can't use it and a merged change can't use it without J's tap. The `if` repeats the main check.
 # Its own workflow and job so the token never shares a runner with the engine or any repo's files: it checks out only
-# this repo and reads only repo metadata. Output names public repos only; run inputs are public, so leave `repo`
-# blank for a private repo (blank = repos created in the last 3 days).
+# this repo and reads only repo metadata. Output names public repos only. The `repo` input is public (run page and
+# step log), so leave it blank for a private repo (blank = repos created in the last 3 days).
 name: repo-settings
 
 on:
@@ -14,6 +14,7 @@ on:
       repo:
         description: "Repo name (public repos only; blank = every repo created in the last 3 days)"
         required: false
+        type: string
         default: ""
 
 permissions: {}
