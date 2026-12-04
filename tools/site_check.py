@@ -17,15 +17,23 @@ Every published page (not vendor/) must:
      re-checked against the lock right here) or a host in config.vendor.allow_data_hosts.
 2. still work (UAT on the published copy, uat.py's checks): no JS errors, console errors, failed requests,
    blank render or errors after tapping controls.
+
+The browser pass skips a page that passed it before (site_check_cache.json, which the refresh keeps in the private
+data repo): same page bytes, same bytes in every file of the site it loaded, same checks, settings and browser, and
+passed under uat.REUSE_DAYS ago. Only clean passes are recorded, so a page that failed is always opened again.
+The markup and CDN-lock checks run on every page every time.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sys
 import threading
+from datetime import date
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import yaml
 
@@ -40,6 +48,8 @@ HARMLESS_TYPES = {"image", "media", "document"}
 DATA_TYPES = {"fetch", "xhr"}   # the only request types allow_data_hosts exempts (never scripts, styles, fonts)
 # UAT checks a vendoring mistake could trip; layout checks (overflow, tap size, ...) are judged by the nightly UAT
 BREAKS = {"js-errors", "blank-render", "interaction-errors", "console-errors", "failed-requests"}
+CACHE = HERE / "site_check_cache.json"   # pages that passed the browser pass; an input from the private data repo
+SELF = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]   # a change to this gate retests every page
 
 
 def pages(site: Path) -> list[Path]:
@@ -55,36 +65,116 @@ def runtime_violations(requests: list[tuple[str, str]], allowed: set[str], own: 
                    and not (t in DATA_TYPES and urlparse(u).hostname in data_hosts)})
 
 
+# kinds of download (the browser's Sec-Fetch-Dest) a page's request listener reports. Workers of every kind (a worker
+# started by a worker, service and shared workers) and worklets download outside it, and a file they fetch may also be
+# fetched by another page, which hides it from the served-vs-seen comparison: any download of another kind stops new
+# passes being recorded for the site that night. A site with workers is then opened in full: slower, never less safe.
+LISTENER_SEES = {"document", "iframe", "frame", "script", "style", "image", "font", "empty", "json", "audio",
+                 "video", "track", "manifest", "object", "embed"}
+
+
 class _Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def send_head(self):
+        # everything served, to compare with what the pages' request listeners saw: workers, worklets and service
+        # workers fetch files the listener never hears about
+        dest = self.headers.get("Sec-Fetch-Dest", "")
+        with self.server.lock:
+            self.server.served.add(site_path(self.path))
+            if dest not in LISTENER_SEES:   # a service worker, shared worker or worklet (or no marker at all)
+                self.server.hidden.add(dest or "unmarked")
+        return super().send_head()
 
 
 def serve(site: Path) -> ThreadingHTTPServer:
     """Serve the built site over HTTP on localhost, as GitHub Pages will (not file://)."""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Quiet, directory=str(site)))
+    srv.served, srv.hidden, srv.lock = set(), set(), threading.Lock()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
 
-def browse(site: Path, allowed: set[str], data_hosts: set[str]) -> dict[str, list[str]]:
-    """UAT on each published copy (both viewports, plus tapping its controls), watching every request it makes."""
+def file_hash(site: Path, rel: str) -> str:
+    f = site / rel
+    return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "missing"
+
+
+def site_path(url: str) -> str:
+    """Pure: a URL or request path on the local server -> the site file it names."""
+    rel = unquote(urlparse(url).path).lstrip("/")
+    return rel + "index.html" if rel == "" or rel.endswith("/") else rel
+
+
+def own_files(requests: list[tuple[str, str]], origin: str) -> list[str]:
+    """Pure: the site files (paths relative to the site) a page asked the local server for."""
+    return sorted({site_path(u) for u, _ in requests if u.startswith(origin)})
+
+
+def recordable(site: Path, files: list[str]) -> bool:
+    """Only a pass whose inputs the record can see is recorded: not one that asked for a path that isn't a file
+    (a directory listing the local server makes up). Workers are caught at run time (browse: served vs seen)."""
+    return all((site / f).is_file() for f in files)
+
+
+def page_key(site: Path, rel: str, cfg: dict, allowed: set[str], data_hosts: set[str]) -> str:
+    """Same page bytes, checks, settings, allowed loads, gate code and browser: same verdict (uat.fingerprint)."""
+    import uat
+    return uat.fingerprint((site / rel).read_text(errors="replace"), f"site-check {site.name}/{rel}",
+                           {**cfg, "allowed": sorted(allowed), "data_hosts": sorted(data_hosts), "gate": SELF}, {}, False)
+
+
+def still_passes(entry: dict | None, key: str, site: Path, today: date) -> bool:
+    """A recorded pass stands in for tonight's: same key, under uat.REUSE_DAYS old, and every site file the page
+    loaded then has the same bytes now."""
+    import uat
+    if not entry or entry.get("key") != key:
+        return False
+    try:
+        if (today - date.fromisoformat(entry["passed_on"])).days >= uat.REUSE_DAYS:
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    files = entry.get("files")
+    return isinstance(files, dict) and all(file_hash(site, f) == h for f, h in files.items())
+
+
+def load_cache(path: Path | None) -> dict:
+    try:
+        data = json.loads(path.read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def browse(site: Path, allowed: set[str], data_hosts: set[str], cache: Path | None = None,
+           today: date | None = None) -> dict[str, list[str]]:
+    """UAT on each published copy (both viewports, plus tapping its controls), watching every request it makes.
+    With `cache`, pages that passed before and haven't changed are not opened again, and new passes are recorded."""
     import uat
     cfg = yaml.safe_load((HERE / "uat.yml").read_text())
     cfg["allowed_hosts"] = sorted({urlparse(u).netloc for u in allowed} | data_hosts)
     (HERE / "uat").mkdir(exist_ok=True)
+    today = today or date.today()
+    record = load_cache(cache)
+    rels = [p.relative_to(site).as_posix() for p in pages(site)]
+    keys = {r: page_key(site, r, {k: v for k, v in cfg.items() if k != "workers"}, allowed, data_hosts) for r in rels}
+    reused = [r for r in rels if still_passes(record.get(f"{site.name}/{r}"), keys[r], site, today)]
+    todo = [r for r in rels if r not in reused]
     srv = serve(site)
     origin = f"http://127.0.0.1:{srv.server_address[1]}/"
     out: dict[str, list[str]] = {}
+    loaded: dict[str, list[str]] = {}
     def one(b, rel: str) -> list[str]:
         seen: list[tuple[str, str]] = []
         issues = uat.run_one(b, origin + quote(rel), "site-check " + rel.replace("/", "_"), cfg, {},
                              on_request=lambda u, t: seen.append((u, t)))
+        loaded[rel] = sorted(set(own_files(seen, origin)) | {rel})
         bad = runtime_violations(seen, allowed, origin, data_hosts)
         return bad + [f"UAT {i['check']}: {i['detail']}" for i in issues if i["check"] in BREAKS]
     try:
-        rels = [p.relative_to(site).as_posix() for p in pages(site)]
-        results = dict(zip(rels, uat.parallel(one, rels, cfg.get("workers", 1))))   # several pages at once
+        results = dict(zip(todo, uat.parallel(one, todo, cfg.get("workers", 1))))   # several pages at once
         # a page that timed out while others loaded beside it gets one more try on its own before it's blocked
         slow = [r for r, bad in results.items() if any(b.startswith("UAT js-errors: page did not load") for b in bad)]
         if slow and cfg.get("workers", 1) > 1:
@@ -94,10 +184,25 @@ def browse(site: Path, allowed: set[str], data_hosts: set[str]) -> dict[str, lis
         out.update({r: bad for r, bad in results.items() if bad})
     finally:
         srv.shutdown()
+    print(f"{site.name}: opened {len(todo)} page(s) in a browser; {len(reused)} unchanged since they passed, reused")
+    unseen = srv.served - {f for fs in loaded.values() for f in fs}
+    if unseen or srv.hidden:   # a worker or worklet fetched files a pass can't vouch for
+        print(f"{site.name}: {len(unseen)} file(s) no page's listener saw, downloads by {sorted(srv.hidden) or 'none'}; "
+              "no new passes recorded")
+        results = {}
+    if cache is not None:
+        # this site's entries are replaced (pages gone from it drop out); the other site's are kept
+        mine = {f"{site.name}/{r}": record[f"{site.name}/{r}"] for r in reused}
+        mine.update({f"{site.name}/{r}": {"key": keys[r], "passed_on": today.isoformat(),
+                                          "files": {f: file_hash(site, f) for f in loaded.get(r, [r])}}
+                     for r, bad in results.items() if not bad and recordable(site, loaded.get(r, [r]))})
+        rest = {k: v for k, v in record.items() if not k.startswith(site.name + "/")}
+        cache.write_text(json.dumps(dict(sorted({**rest, **mine}.items())), indent=1) + "\n")
     return out
 
 
-def check(site: Path, v: Vendor, browser: bool = True, data_hosts: set[str] | None = None) -> dict[str, list[str]]:
+def check(site: Path, v: Vendor, browser: bool = True, data_hosts: set[str] | None = None,
+          cache: Path | None = None) -> dict[str, list[str]]:
     """Every problem that keeps this site from publishing, by page ("site_deps" = the dependency list)."""
     on_cdn = v.on_cdn()
     texts = {p.relative_to(site).as_posix(): p.read_text(errors="replace") for p in pages(site)}
@@ -110,7 +215,7 @@ def check(site: Path, v: Vendor, browser: bool = True, data_hosts: set[str] | No
         if bad := unapproved(text, verified):      # a dep whose CDN copy changed counts as not pinned
             problems.setdefault(rel, []).extend(bad)
     if browser:
-        for rel, bad in browse(site, set(verified), set(data_hosts or ())).items():
+        for rel, bad in browse(site, set(verified), set(data_hosts or ()), cache).items():
             problems.setdefault(rel, []).extend(bad)
     return {k: sorted(set(b)) for k, b in problems.items() if b}
 
@@ -139,7 +244,7 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     site, browser, drop_to = a.site, not a.no_browser, a.drop_bad
     cfg = ((yaml.safe_load((HERE / "index.yml").read_text()) or {}).get("config") or {}).get("vendor") or {}
-    problems = check(site, Vendor.load(), browser=browser, data_hosts=set(cfg.get("allow_data_hosts") or []))
+    problems = check(site, Vendor.load(), browser=browser, data_hosts=set(cfg.get("allow_data_hosts") or []), cache=CACHE)
     if drop_to is not None:
         from unlink import unlink
         dropped = drop_bad(site, problems)

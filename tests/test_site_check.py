@@ -1,6 +1,8 @@
 """Integrity hashes for large CDN files, and the publish gate (tools/vendor.py + tools/site_check.py).
 No network needed: fetch is faked; the browser test passes offline too."""
 import sys
+
+import pytest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -154,3 +156,149 @@ def test_a_retry_keeps_blocking_a_page_that_fails_again_and_remembers_external_l
     out = site_check.browse(tmp_path, set(), set())
     assert out["a.html"] == ["loaded https://evil.example/x.js (script)"]   # the load it saw isn't forgotten
     assert out["b.html"] == [timeout]
+
+
+def test_the_browser_pass_reopens_only_pages_that_changed_or_failed(tmp_path, monkeypatch):
+    """Real browser: a recorded pass is reused while the page and every site file it loaded are unchanged."""
+    import json
+    from datetime import date, timedelta
+
+    import site_check
+    import uat
+    site = tmp_path / "site"
+    (site / "js").mkdir(parents=True)
+    (site / "js/app.js").write_text("document.getElementById('o').textContent = 'app loaded and running fine';")
+    page = ('<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>T</title></head>'
+            '<body><p id=o>waiting</p><script src="js/app.js"></script></body></html>')
+    (site / "a.html").write_text(page)
+    (site / "b.html").write_text(page.replace("<title>T", "<title>B"))
+    (site / "bad.html").write_text(page.replace("js/app.js", "js/missing.js"))
+    cache = tmp_path / "site_check_cache.json"
+    cache.write_text(json.dumps({"showcase/index.html": {"key": "k", "passed_on": "2026-01-01", "files": {}}}))
+    opened = []
+    real = uat.parallel
+    monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: opened.extend(items) or real(fn, items, w, launch))
+    day = date(2026, 12, 4)
+
+    def run(today=day):
+        opened.clear()
+        out = site_check.browse(site, set(), set(), cache, today)
+        return out, sorted(opened)
+
+    out, first = run()
+    assert first == ["a.html", "b.html", "bad.html"] and set(out) == {"bad.html"}
+    rec = json.loads(cache.read_text())
+    assert set(rec) == {"site/a.html", "site/b.html", "showcase/index.html"}   # failures aren't recorded; the other site's kept
+    assert rec["site/a.html"]["files"].keys() == {"a.html", "js/app.js"}
+
+    again, reopened = run()
+    assert set(again) == {"bad.html"} and reopened == ["bad.html"]             # passed + unchanged: not reopened
+    (site / "b.html").write_text(page.replace("<title>T", "<title>B2"))
+    assert run()[1] == ["b.html", "bad.html"]                                   # its own bytes changed
+    (site / "js/app.js").write_text((site / "js/app.js").read_text() + "\n// v2")
+    assert run()[1] == ["a.html", "b.html", "bad.html"]                         # a file it loads changed
+    assert run(day + timedelta(days=uat.REUSE_DAYS))[1] == ["a.html", "b.html", "bad.html"]   # too old
+    (site / "b.html").unlink()
+    run(day + timedelta(days=uat.REUSE_DAYS))
+    assert "site/b.html" not in json.loads(cache.read_text())                   # pages gone from the site drop out
+
+
+def test_without_a_record_file_nothing_is_cached(tmp_path, monkeypatch):
+    import site_check
+    import uat
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: [[] for _ in items])
+    assert site_check.browse(tmp_path, set(), set()) == {}
+    assert not list(tmp_path.glob("*.json"))
+
+
+def test_a_changed_gate_or_allowed_loads_retests_every_page(tmp_path):
+    import site_check
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    k = lambda allowed=(), hosts=(): site_check.page_key(tmp_path, "a.html", {"settle_ms": 1}, set(allowed), set(hosts))
+    assert k() == k() and k() != k(allowed={"https://cdn.x/a.js"}) and k() != k(hosts={"api.x"})
+    assert site_check.own_files([("http://127.0.0.1:9/", "document"), ("http://127.0.0.1:9/d/x%20y.js?v=2", "script"),
+                                 ("https://cdn.x/a.js", "script")], "http://127.0.0.1:9/") == ["d/x y.js", "index.html"]
+
+
+def test_a_page_that_asked_for_a_made_up_path_is_not_recorded(tmp_path):
+    import site_check
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    assert site_check.recordable(tmp_path, ["a.html"])
+    assert not site_check.recordable(tmp_path, ["a.html", "plugins/index.html"])   # a directory listing, not a file
+
+
+CLASSIC, MODULE = "importScripts('lib.js');", "import './lib.js';"   # what the worker or worklet pulls in
+
+
+@pytest.mark.parametrize("start, worker", [
+    ("navigator['service' + 'Worker'].register('w.js')", CLASSIC),   # name built up: no text search finds it
+    ("new SharedWorker('w.js')", CLASSIC),
+    ("CSS.paintWorklet.addModule('w.js')", MODULE),
+    ("new AudioContext().audioWorklet.addModule('w.js')", MODULE),
+    ("new Worker('w0.js')", CLASSIC),                                   # w0.js starts w.js: a worker inside a worker
+])
+def test_a_change_to_what_a_worker_or_worklet_imports_reopens_the_page(tmp_path, monkeypatch, start, worker):
+    """Real browser: workers and worklets fetch files the page's request listener may never see. Either the record
+    covers them, or nothing new is recorded for the site: a changed import always reopens the page."""
+    from datetime import date
+
+    import site_check
+    import uat
+    site = tmp_path / "site"
+    site.mkdir()
+    ok = '<!doctype html><title>T</title><p>plain page with enough text to not be blank</p>'
+    (site / "plain.html").write_text(ok)
+    (site / "w.js").write_text(worker + "\n")
+    (site / "lib.js").write_text("// imported by the worker\n")
+    (site / "w0.js").write_text("new Worker('w.js');\n")
+    (site / "uses.html").write_text(ok + f"<script>try {{ {start} }} catch (e) {{}}</script>")
+    # another page fetching the same files must not hide them (the served-vs-seen comparison alone would miss it)
+    (site / "other.html").write_text(ok + "<script>fetch('w.js'); fetch('lib.js'); fetch('w0.js')</script>")
+    cache, opened, real = tmp_path / "c.json", [], uat.parallel
+    monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: opened.extend(items) or real(fn, items, w, launch))
+    site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
+    for f in ("w.js", "lib.js", "w0.js"):   # whichever file the listener missed, its change must reopen the page
+        (site / f).write_text((site / f).read_text() + "// changed\n")
+        opened.clear()
+        site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
+        assert "uses.html" in opened, f
+
+
+def test_files_served_that_no_listener_saw_record_no_new_passes(tmp_path, monkeypatch):
+    import json
+    from datetime import date
+
+    import site_check
+    import uat
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    (tmp_path / "hidden.js").write_text("//")
+
+    def fake_parallel(fn, items, workers, launch=None):
+        for srv in [o for o in __import__("gc").get_objects() if isinstance(o, site_check.ThreadingHTTPServer)]:
+            if getattr(srv, "served", None) is not None:
+                srv.served.add("hidden.js")   # as if a worklet fetched it out of the listener's sight
+        return [[] for _ in items]
+    monkeypatch.setattr(uat, "parallel", fake_parallel)
+    cache = tmp_path / "c.json"
+    site_check.browse(tmp_path, set(), set(), cache, date(2026, 12, 4))
+    assert json.loads(cache.read_text()) == {}
+
+
+def test_plain_pages_still_get_recorded_in_a_real_browser(tmp_path):
+    """The worker guards mustn't switch the record off for ordinary pages (e.g. a download kind they don't know)."""
+    import json
+    from datetime import date
+
+    import site_check
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s/img.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>')
+    (tmp_path / "s/a.css").write_text("p{color:red}")
+    (tmp_path / "s/d.json").write_text("{}")
+    (tmp_path / "s/a.html").write_text('<!doctype html><title>T</title><link rel=stylesheet href=a.css>'
+                                       '<p>plain page with enough text to not be blank</p><img src=img.svg>'
+                                       "<iframe src=b.html></iframe><script>fetch('d.json')</script>")
+    (tmp_path / "s/b.html").write_text('<!doctype html><title>B</title><p>an embedded page with plenty of text</p>')
+    cache = tmp_path / "c.json"
+    assert site_check.browse(tmp_path / "s", set(), set(), cache, date(2026, 12, 4)) == {}
+    assert set(json.loads(cache.read_text())) == {"s/a.html", "s/b.html"}
