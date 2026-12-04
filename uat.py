@@ -106,6 +106,15 @@ def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[st
             page.goto(html_path if isinstance(html_path, str) else html_path.as_uri(), wait_until="load", timeout=15000)
         except Exception as e:
             add("js-errors", f"page did not load: {str(e)[:100]}", vp_name)
+            # a slow page still runs: keep watching (and tapping) so the publish gate sees what it loads
+            try:
+                page.wait_for_timeout(cfg["settle_ms"])
+                for el in page.query_selector_all("button, [role=button], [role=tab], nav a")[: cfg["click_limit"]]:
+                    if el.is_visible():
+                        el.click(timeout=1500, no_wait_after=True)
+                        page.wait_for_timeout(250)
+            except Exception:
+                pass
             ctx.close()
             continue
         load_ms = int((time.time() - t0) * 1000)

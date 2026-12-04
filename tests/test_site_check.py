@@ -92,7 +92,7 @@ def test_markup_scan_reads_tags_the_way_a_browser_does():
         "//c.x/3.css", "https://a.x/1.js", "https://b.x/2.js", "https://d.x/4.js"]
 
 
-def test_published_copies_are_opened_in_a_browser_and_bad_pages_fail(tmp_path):
+def test_published_copies_are_opened_in_a_browser_and_only_unsafe_pages_fail(tmp_path):
     site = tmp_path / "site"
     (site / "vendor/lib/1.0.0").mkdir(parents=True)
     (site / "vendor/lib/1.0.0/lib.js").write_text("window.LIB = 1;")
@@ -115,9 +115,10 @@ def test_published_copies_are_opened_in_a_browser_and_bad_pages_fail(tmp_path):
     (site / "big.html").write_text(good.replace("</head>", f'<script type="module" src="{DUCK}" '
                                                 f'integrity="{sri(BYTES[DUCK])}" crossorigin="anonymous"></script></head>'))
     problems = check(site, big)
-    assert set(problems) == {"sneaky.html", "broken.html", "tap.html", "big.html", "site_deps"}, problems
+    # security holds pages back; a page that merely breaks (a missing local file) still goes up, with a note
+    assert set(problems) == {"sneaky.html", "tap.html", "big.html", "site_deps"}, problems
     assert any("cdn.invalid" in p for p in problems["sneaky.html"])
-    assert any("js-errors" in p or "failed-requests" in p for p in problems["broken.html"])
+    assert not any(p.startswith("UAT ") for bad in problems.values() for p in bad)
     assert any("cdn.invalid/lodash@4" in p for p in problems["tap.html"])
     assert any("not in site_deps.yml" in p for p in problems["big.html"])
     assert "good.html" not in problems and "sub/index.html" not in problems
@@ -302,3 +303,32 @@ def test_plain_pages_still_get_recorded_in_a_real_browser(tmp_path):
     cache = tmp_path / "c.json"
     assert site_check.browse(tmp_path / "s", set(), set(), cache, date(2026, 12, 4)) == {}
     assert set(json.loads(cache.read_text())) == {"s/a.html", "s/b.html"}
+
+
+def test_a_page_that_never_finishes_loading_is_still_watched_for_third_party_loads(tmp_path, monkeypatch):
+    """Real browser. The load event never fires (an image the server holds open), so goto times out; requests the page
+    makes afterwards, and on tapping a control, must still reach the publish gate."""
+    import time
+
+    import site_check
+    import uat
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "slow.html").write_text('<!doctype html><title>S</title><p>a page that takes forever to finish loading</p>'
+                                    '<img src="hang.png"><button onclick="fetch(\'https://cdn.invalid/tap.js\')">Go</button>'
+                                    "<script>setTimeout(() => { const s = document.createElement('script');"
+                                    " s.src = 'https://cdn' + '.invalid/late.js'; document.head.append(s); }, 50)</script>")
+    real_send_head = site_check._Quiet.send_head
+
+    def hang(self):
+        if self.path.endswith("hang.png"):
+            time.sleep(6)   # longer than the patched goto timeout below
+        return real_send_head(self)
+    monkeypatch.setattr(site_check._Quiet, "send_head", hang)
+    import playwright.sync_api as pw
+    orig = pw.Page.goto   # uat.run_one waits 15 s for the load event; 1.5 s here
+    monkeypatch.setattr(pw.Page, "goto", lambda self, url, **kw: orig(self, url, **{**kw, "timeout": 1500}))
+    out = site_check.browse(site, set(), set())
+    assert any("cdn.invalid/late.js" in b for b in out["slow.html"]), out
+    assert any("cdn.invalid/tap.js" in b for b in out["slow.html"]), out
+    assert any(b.startswith("UAT js-errors: page did not load") for b in out["slow.html"])

@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 from build_site import render_index, secrets_in, select  # noqa: E402
 
-CFG = {"title": "November Sprint", "indexable": False, "block_on_severity": "high"}
+CFG = {"title": "November Sprint", "indexable": False}
 LOG = [
     {"date": "2026-11-01", "project": "Pinball", "public": True, "repo": "pinball", "file": "p.html", "latest_file": "index.html", "snapshot": "x"},
     {"date": "2026-11-02", "project": "Hidden", "repo": "h", "file": "h.html"},                       # not public
@@ -24,15 +24,16 @@ UAT = {"results": [
 ]}
 
 
-def test_only_public_entries_that_pass_uat_are_linked():
+def test_every_public_entry_is_linked_whatever_its_uat_says():
+    """Only security holds a page back (secret scan here, unpinned third-party loads in site_check). A broken or
+    failing page still goes up as it shipped."""
     ok, held = select(LOG, UAT, CFG)
     names = {e["project"]: e for e in ok}
     assert "Hidden" not in names and "Doc" not in names
     assert names["Pinball"]["day"]["href"] == "2026-11-01-pinball.html"
     assert names["Pinball"]["latest"]["href"] == "2026-11-01-pinball-latest.html"
-    # A broken day build is held back, but its passing finished product still goes up.
-    assert names["Broken"]["day"] is None and names["Broken"]["latest"]
-    assert ("2026-11-03 - Broken", "day build: UAT: js-errors") in held
+    assert names["Broken"]["day"]["href"] == "2026-11-03-broken.html" and names["Broken"]["latest"]
+    assert held == [("2026-11-04 - Doc", "day build: no single file to publish (doc, video or artifact-only)")]
 
 
 def test_latest_url_is_linked_not_copied_and_artifacts_keep_their_host_view():
@@ -43,9 +44,9 @@ def test_latest_url_is_linked_not_copied_and_artifacts_keep_their_host_view():
     assert pin["day"]["viewed_as"] == "artifact" and pin["latest"]["viewed_as"] == "artifact"
 
 
-def test_no_uat_result_means_not_published():
+def test_a_page_uat_never_ran_on_still_goes_up():
     ok, held = select([{**LOG[0], "project": "New", "latest_file": None}], UAT, CFG)
-    assert ok == [] and held[0][1].startswith("day build: no passing UAT result")
+    assert held == [] and ok[0]["day"]["href"] == "2026-11-01-new.html"
 
 
 def test_secret_scan_catches_keys():

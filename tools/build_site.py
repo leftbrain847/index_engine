@@ -6,9 +6,10 @@ Lists sprint log entries (index.yml plus discovered day snapshots, see sprint.py
 - the day build (`file`, pinned with `file_commit` when the file keeps changing), frozen as it was finished;
 - Current version (the log's `latest`), the finished product: `latest_file` (copied like the day build) or
   `latest_url` (already public).
-A copied file goes up only if it passed tonight's automated UAT with no issue at or above
-config.site.block_on_severity and matches none of the secret patterns control.py grades repos with. Anything
-held back is listed in the run log, never on the site. No source, history or findings are copied.
+Only a security problem keeps a copied file off the site: a match for one of the secret patterns control.py grades
+repos with here, or (in the publish step, tools/site_check.py) a third-party load that is neither self-hosted nor
+pinned by hash. Tonight's UAT is a report, not a gate: a page that is slow, partly broken or shows a missing picture
+still goes up, as it shipped. Anything held back is listed in the run log, never on the site. No source, history or findings are copied.
 Pinned third-party scripts, styles and fonts (site_deps.yml) are copied into the site's vendor/ folder and the
 published pages point there (tools/vendor.py); the snapshots in their repos are never changed.
 """
@@ -26,7 +27,8 @@ import yaml
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 from control import SECRET_PATTERNS  # noqa: E402
-from uat import SEV_RANK, as_artifact_host, read_file  # noqa: E402
+from sprint import runs_as_artifact  # noqa: E402
+from uat import as_artifact_host, read_file  # noqa: E402
 from sprint import entries as sprint_entries  # noqa: E402
 from vendor import Vendor  # noqa: E402
 
@@ -39,17 +41,14 @@ def secrets_in(text: str) -> list[str]:
     return sorted({k for k, rx in SECRET_PATTERNS.items() if re.search(rx, text)})
 
 
-def gate(r: dict | None, limit: int) -> str | None:
-    """Why a UAT result keeps a file off the site, or None if it may go up."""
-    if not r or r.get("status") in (None, "skipped", "error"):
-        return f"no passing UAT result ({(r or {}).get('status', 'not run')})"
-    bad = sorted({i["check"] for i in r.get("issues", []) if SEV_RANK.get(i["severity"], 0) >= limit})
-    return "UAT: " + ", ".join(bad) if bad else None
+def viewed_as(r: dict | None, e: dict) -> str:
+    """How UAT viewed the page (its record), else how it would: in Claude's artifact host or as a plain file."""
+    return (r or {}).get("viewed_as") or ("artifact" if runs_as_artifact(e) else "file")
 
 
 def select(log: list[dict], uat: dict, cfg: dict) -> tuple[list[dict], list[tuple[str, str]]]:
-    """Pure: what each public entry may link (before the secret scan), and what is held back and why."""
-    limit = SEV_RANK.get(cfg.get("block_on_severity", "high"), 3)
+    """Pure: what each public entry may link (before the secret scan), and what is held back and why.
+    UAT results only say how to view a page; they never hold one back."""
     day_uat = {r["name"]: r for r in uat.get("results", [])}
     latest_uat = {r["name"]: r for r in uat.get("latest", [])}
     ok, held = [], []
@@ -62,20 +61,14 @@ def select(log: list[dict], uat: dict, cfg: dict) -> tuple[list[dict], list[tupl
             pass   # the day build stays private (e.g. it shows real findings); only the latest/demo link is listed
         elif not e.get("file"):
             held.append((name, "day build: no single file to publish (doc, video or artifact-only)"))
-        elif why := gate(day_uat.get(name), limit):
-            held.append((name, f"day build: {why}"))
         else:
             item["day"] = {"repo": e["repo"], "path": e["file"], "rev": e.get("file_commit"),
-                           "viewed_as": day_uat[name].get("viewed_as", "file"), "href": f"{item['slug']}.html"}
+                           "viewed_as": viewed_as(day_uat.get(name), e), "href": f"{item['slug']}.html"}
         if e.get("latest_url", "").startswith("https://"):
             item["latest"] = {"url": e["latest_url"]}
         elif e.get("latest_file"):
-            if why := gate(latest_uat.get(name), limit):
-                held.append((name, f"latest: {why}"))
-            else:
-                item["latest"] = {"repo": e["repo"], "path": e["latest_file"], "rev": None, "label": e.get("latest_label"),
-                                  "viewed_as": latest_uat[name].get("viewed_as", "file"),
-                                  "href": f"{item['slug']}-latest.html"}
+            item["latest"] = {"repo": e["repo"], "path": e["latest_file"], "rev": None, "label": e.get("latest_label"),
+                              "viewed_as": viewed_as(latest_uat.get(name), e), "href": f"{item['slug']}-latest.html"}
         if item["day"] or item["latest"]:
             ok.append(item)
     return ok, held
