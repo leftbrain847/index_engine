@@ -386,3 +386,24 @@ def test_a_page_the_browser_never_showed_is_held_back(tmp_path, monkeypatch):
     _slow_goto(monkeypatch, url="chrome://crash")   # the renderer dies: nothing on the page could be checked
     out = site_check.browse(tmp_path, set(), set())
     assert any(b.startswith("UAT unverified:") and site_check.blocks(b) for b in out["c.html"]), out
+
+
+def test_a_slow_page_that_crashes_while_watched_is_held_back(tmp_path, monkeypatch):
+    """Real browser: the renderer dies during the slow-page watch, so a load it would make later is never seen."""
+    import subprocess
+
+    import site_check
+    import uat
+    (tmp_path / "s.html").write_text('<!doctype html><title>S</title><img src="hang.png"><p>slow page</p>'
+                                     "<script>setTimeout(() => { const s = document.createElement('script');"
+                                     " s.src = 'https://cdn.invalid/late.js'; document.head.append(s); }, 2500)</script>")
+    _hang_png(monkeypatch)
+    _slow_goto(monkeypatch)
+    real_watch = uat.watch_slow_page
+
+    def crash_then_watch(page, cfg):
+        subprocess.run(["pkill", "-9", "-f", "--", "--type=renderer"], check=False)   # this test's browser is the only one
+        real_watch(page, cfg)
+    monkeypatch.setattr(uat, "watch_slow_page", crash_then_watch)
+    out = site_check.browse(tmp_path, set(), set())
+    assert any(b.startswith("UAT unverified:") and site_check.blocks(b) for b in out["s.html"]), out

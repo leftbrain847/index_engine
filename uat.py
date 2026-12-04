@@ -130,6 +130,8 @@ def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[st
                 continue
             add("js-errors", f"page did not load: {str(e)[:100]}", vp_name)
             watch_slow_page(page, cfg)
+            if crashed:   # died while being watched: what it would have loaded next was never seen
+                add("unverified", "browser crashed while watching a slow page", vp_name)
             ctx.close()
             continue
         load_ms = int((time.time() - t0) * 1000)
