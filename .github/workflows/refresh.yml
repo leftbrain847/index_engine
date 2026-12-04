@@ -87,6 +87,7 @@ jobs:
       - name: Rebuild index, grade repos, UAT, pages
         run: tools/quiet.sh "$LOG" regenerate tools/regenerate.sh "$RUNNER_TEMP/scan"
       - name: Commit the results to the private repo
+        id: commit
         env:
           INDEX_WRITE_TOKEN: ${{ secrets.INDEX_WRITE_TOKEN }}
           SCRUB_READ_TOKEN: ${{ secrets.INDEX_READ_TOKEN }}   # only to blank it out of the run log
@@ -177,6 +178,30 @@ jobs:
             echo "::error::not published:$failed (the live sites keep their last good version; details in the run log)"
           fi
           if [ -s "$dropped" ] || [ -n "$failed" ]; then exit 1; fi
+      - name: Save the publish check's record to the private repo
+        # tools/site_check.py records the pages that passed, so tomorrow it only opens pages that changed. It runs
+        # after the results commit, so its record gets a commit of its own. Losing it only costs time: never fails.
+        if: ${{ !cancelled() && steps.commit.outcome == 'success' }}
+        env:
+          INDEX_WRITE_TOKEN: ${{ secrets.INDEX_WRITE_TOKEN }}
+        run: |
+          set -uo pipefail
+          f=site_check_cache.json
+          [ -f "$f" ] || { echo "no publish-check record this run"; exit 0; }
+          b64=$(printf 'x-access-token:%s' "$INDEX_WRITE_TOKEN" | base64 -w0)
+          echo "::add-mask::$b64"
+          auth="Authorization: basic $b64"
+          cd ../data || exit 0
+          for attempt in 1 2 3; do
+            git -c "http.extraheader=$auth" fetch -q origin main && git reset -q --hard origin/main || break
+            cp "../engine/$f" "$f"
+            git add -- "$f"
+            if git diff --cached --quiet; then echo "publish-check record unchanged"; exit 0; fi
+            git -c user.name=index-bot -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "index: publish-check record $(date -u +%F)" || break
+            if git -c "http.extraheader=$auth" push -q origin HEAD:main 2>/dev/null; then echo "publish-check record saved"; exit 0; fi
+          done
+          echo "::warning::could not save the publish-check record; tomorrow's check opens every page"
       - name: Keep the run log when something failed
         # The public log only says which step failed; the details are in this commit to the private repo.
         if: failure()

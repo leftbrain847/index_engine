@@ -154,3 +154,66 @@ def test_a_retry_keeps_blocking_a_page_that_fails_again_and_remembers_external_l
     out = site_check.browse(tmp_path, set(), set())
     assert out["a.html"] == ["loaded https://evil.example/x.js (script)"]   # the load it saw isn't forgotten
     assert out["b.html"] == [timeout]
+
+
+def test_the_browser_pass_reopens_only_pages_that_changed_or_failed(tmp_path, monkeypatch):
+    """Real browser: a recorded pass is reused while the page and every site file it loaded are unchanged."""
+    import json
+    from datetime import date, timedelta
+
+    import site_check
+    import uat
+    site = tmp_path / "site"
+    (site / "js").mkdir(parents=True)
+    (site / "js/app.js").write_text("document.getElementById('o').textContent = 'app loaded and running fine';")
+    page = ('<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>T</title></head>'
+            '<body><p id=o>waiting</p><script src="js/app.js"></script></body></html>')
+    (site / "a.html").write_text(page)
+    (site / "b.html").write_text(page.replace("<title>T", "<title>B"))
+    (site / "bad.html").write_text(page.replace("js/app.js", "js/missing.js"))
+    cache = tmp_path / "site_check_cache.json"
+    cache.write_text(json.dumps({"showcase/index.html": {"key": "k", "passed_on": "2026-01-01", "files": {}}}))
+    opened = []
+    real = uat.parallel
+    monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: opened.extend(items) or real(fn, items, w, launch))
+    day = date(2026, 12, 4)
+
+    def run(today=day):
+        opened.clear()
+        out = site_check.browse(site, set(), set(), cache, today)
+        return out, sorted(opened)
+
+    out, first = run()
+    assert first == ["a.html", "b.html", "bad.html"] and set(out) == {"bad.html"}
+    rec = json.loads(cache.read_text())
+    assert set(rec) == {"site/a.html", "site/b.html", "showcase/index.html"}   # failures aren't recorded; the other site's kept
+    assert rec["site/a.html"]["files"].keys() == {"a.html", "js/app.js"}
+
+    again, reopened = run()
+    assert set(again) == {"bad.html"} and reopened == ["bad.html"]             # passed + unchanged: not reopened
+    (site / "b.html").write_text(page.replace("<title>T", "<title>B2"))
+    assert run()[1] == ["b.html", "bad.html"]                                   # its own bytes changed
+    (site / "js/app.js").write_text((site / "js/app.js").read_text() + "\n// v2")
+    assert run()[1] == ["a.html", "b.html", "bad.html"]                         # a file it loads changed
+    assert run(day + timedelta(days=uat.REUSE_DAYS))[1] == ["a.html", "b.html", "bad.html"]   # too old
+    (site / "b.html").unlink()
+    run(day + timedelta(days=uat.REUSE_DAYS))
+    assert "site/b.html" not in json.loads(cache.read_text())                   # pages gone from the site drop out
+
+
+def test_without_a_record_file_nothing_is_cached(tmp_path, monkeypatch):
+    import site_check
+    import uat
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: [[] for _ in items])
+    assert site_check.browse(tmp_path, set(), set()) == {}
+    assert not list(tmp_path.glob("*.json"))
+
+
+def test_a_changed_gate_or_allowed_loads_retests_every_page(tmp_path):
+    import site_check
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    k = lambda allowed=(), hosts=(): site_check.page_key(tmp_path, "a.html", {"settle_ms": 1}, set(allowed), set(hosts))
+    assert k() == k() and k() != k(allowed={"https://cdn.x/a.js"}) and k() != k(hosts={"api.x"})
+    assert site_check.own_files([("http://127.0.0.1:9/", "document"), ("http://127.0.0.1:9/d/x%20y.js?v=2", "script"),
+                                 ("https://cdn.x/a.js", "script")], "http://127.0.0.1:9/") == ["d/x y.js", "index.html"]

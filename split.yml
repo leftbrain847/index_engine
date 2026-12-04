@@ -10,6 +10,7 @@ inputs:                   # copied from the data repo before the run (missing on
   - tasks.yml
   - metrics.csv
   - uat_results.json
+  - site_check_cache.json   # written by the publish step, after the results commit: saved by its own step
   - snapshots
 outputs:                  # copied back and committed to the data repo after the run
   - stats.yml
