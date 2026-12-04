@@ -251,6 +251,8 @@ def test_a_change_to_what_a_worker_or_worklet_imports_reopens_the_page(tmp_path,
     (site / "w.js").write_text(worker + "\n")
     (site / "lib.js").write_text("// imported by the worker\n")
     (site / "uses.html").write_text(ok + f"<script>try {{ {start} }} catch (e) {{}}</script>")
+    # another page fetching the same files must not hide them (the served-vs-seen comparison alone would miss it)
+    (site / "other.html").write_text(ok + "<script>fetch('w.js'); fetch('lib.js')</script>")
     cache, opened, real = tmp_path / "c.json", [], uat.parallel
     monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: opened.extend(items) or real(fn, items, w, launch))
     site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
@@ -278,3 +280,22 @@ def test_files_served_that_no_listener_saw_record_no_new_passes(tmp_path, monkey
     cache = tmp_path / "c.json"
     site_check.browse(tmp_path, set(), set(), cache, date(2026, 12, 4))
     assert json.loads(cache.read_text()) == {}
+
+
+def test_plain_pages_still_get_recorded_in_a_real_browser(tmp_path):
+    """The worker guards mustn't switch the record off for ordinary pages (e.g. a download kind they don't know)."""
+    import json
+    from datetime import date
+
+    import site_check
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s/img.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>')
+    (tmp_path / "s/a.css").write_text("p{color:red}")
+    (tmp_path / "s/d.json").write_text("{}")
+    (tmp_path / "s/a.html").write_text('<!doctype html><title>T</title><link rel=stylesheet href=a.css>'
+                                       '<p>plain page with enough text to not be blank</p><img src=img.svg>'
+                                       "<iframe src=b.html></iframe><script>fetch('d.json')</script>")
+    (tmp_path / "s/b.html").write_text('<!doctype html><title>B</title><p>an embedded page with plenty of text</p>')
+    cache = tmp_path / "c.json"
+    assert site_check.browse(tmp_path / "s", set(), set(), cache, date(2026, 12, 4)) == {}
+    assert set(json.loads(cache.read_text())) == {"s/a.html", "s/b.html"}

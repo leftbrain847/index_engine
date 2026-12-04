@@ -65,6 +65,13 @@ def runtime_violations(requests: list[tuple[str, str]], allowed: set[str], own: 
                    and not (t in DATA_TYPES and urlparse(u).hostname in data_hosts)})
 
 
+# kinds of download (the browser's Sec-Fetch-Dest) a page's request listener reports. Service workers, shared workers
+# and worklets download outside it, and a file they fetch may also be fetched by another page, which hides it from
+# the served-vs-seen comparison: any download of another kind stops new passes being recorded for the site.
+LISTENER_SEES = {"document", "iframe", "frame", "script", "style", "image", "font", "empty", "worker", "audio",
+                 "video", "track", "manifest", "object", "embed"}
+
+
 class _Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -72,15 +79,18 @@ class _Quiet(SimpleHTTPRequestHandler):
     def send_head(self):
         # everything served, to compare with what the pages' request listeners saw: workers, worklets and service
         # workers fetch files the listener never hears about
+        dest = self.headers.get("Sec-Fetch-Dest", "")
         with self.server.lock:
             self.server.served.add(site_path(self.path))
+            if dest not in LISTENER_SEES:   # a service worker, shared worker or worklet (or no marker at all)
+                self.server.hidden.add(dest or "unmarked")
         return super().send_head()
 
 
 def serve(site: Path) -> ThreadingHTTPServer:
     """Serve the built site over HTTP on localhost, as GitHub Pages will (not file://)."""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Quiet, directory=str(site)))
-    srv.served, srv.lock = set(), threading.Lock()
+    srv.served, srv.hidden, srv.lock = set(), set(), threading.Lock()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -175,8 +185,9 @@ def browse(site: Path, allowed: set[str], data_hosts: set[str], cache: Path | No
         srv.shutdown()
     print(f"{site.name}: opened {len(todo)} page(s) in a browser; {len(reused)} unchanged since they passed, reused")
     unseen = srv.served - {f for fs in loaded.values() for f in fs}
-    if unseen:   # a worker or worklet fetched files no page's listener saw: a pass can't vouch for them
-        print(f"{site.name}: {len(unseen)} file(s) served that no page's listener saw (workers?); no new passes recorded")
+    if unseen or srv.hidden:   # a worker or worklet fetched files a pass can't vouch for
+        print(f"{site.name}: {len(unseen)} file(s) no page's listener saw, downloads by {sorted(srv.hidden) or 'none'}; "
+              "no new passes recorded")
         results = {}
     if cache is not None:
         # this site's entries are replaced (pages gone from it drop out); the other site's are kept
