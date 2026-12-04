@@ -92,7 +92,7 @@ def test_markup_scan_reads_tags_the_way_a_browser_does():
         "//c.x/3.css", "https://a.x/1.js", "https://b.x/2.js", "https://d.x/4.js"]
 
 
-def test_published_copies_are_opened_in_a_browser_and_bad_pages_fail(tmp_path):
+def test_published_copies_are_opened_in_a_browser_and_only_unsafe_pages_fail(tmp_path):
     site = tmp_path / "site"
     (site / "vendor/lib/1.0.0").mkdir(parents=True)
     (site / "vendor/lib/1.0.0/lib.js").write_text("window.LIB = 1;")
@@ -115,9 +115,10 @@ def test_published_copies_are_opened_in_a_browser_and_bad_pages_fail(tmp_path):
     (site / "big.html").write_text(good.replace("</head>", f'<script type="module" src="{DUCK}" '
                                                 f'integrity="{sri(BYTES[DUCK])}" crossorigin="anonymous"></script></head>'))
     problems = check(site, big)
-    assert set(problems) == {"sneaky.html", "broken.html", "tap.html", "big.html", "site_deps"}, problems
+    # security holds pages back; a page that merely breaks (a missing local file) still goes up, with a note
+    assert set(problems) == {"sneaky.html", "tap.html", "big.html", "site_deps"}, problems
     assert any("cdn.invalid" in p for p in problems["sneaky.html"])
-    assert any("js-errors" in p or "failed-requests" in p for p in problems["broken.html"])
+    assert not any(p.startswith("UAT ") for bad in problems.values() for p in bad)
     assert any("cdn.invalid/lodash@4" in p for p in problems["tap.html"])
     assert any("not in site_deps.yml" in p for p in problems["big.html"])
     assert "good.html" not in problems and "sub/index.html" not in problems
@@ -302,3 +303,107 @@ def test_plain_pages_still_get_recorded_in_a_real_browser(tmp_path):
     cache = tmp_path / "c.json"
     assert site_check.browse(tmp_path / "s", set(), set(), cache, date(2026, 12, 4)) == {}
     assert set(json.loads(cache.read_text())) == {"s/a.html", "s/b.html"}
+
+
+def test_a_page_that_never_finishes_loading_is_still_watched_for_third_party_loads(tmp_path, monkeypatch):
+    """Real browser. The load event never fires (an image the server holds open), so goto times out; requests the page
+    makes afterwards, and on tapping a control, must still reach the publish gate."""
+    import time
+
+    import site_check
+    import uat
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "slow.html").write_text('<!doctype html><title>S</title><p>a page that takes forever to finish loading</p>'
+                                    '<img src="hang.png"><button onclick="fetch(\'https://cdn.invalid/tap.js\')">Go</button>'
+                                    "<script>setTimeout(() => { const s = document.createElement('script');"
+                                    " s.src = 'https://cdn' + '.invalid/late.js'; document.head.append(s); }, 50)</script>")
+    real_send_head = site_check._Quiet.send_head
+
+    def hang(self):
+        if self.path.endswith("hang.png"):
+            time.sleep(6)   # longer than the patched goto timeout below
+        return real_send_head(self)
+    monkeypatch.setattr(site_check._Quiet, "send_head", hang)
+    import playwright.sync_api as pw
+    orig = pw.Page.goto   # uat.run_one waits 15 s for the load event; 1.5 s here
+    monkeypatch.setattr(pw.Page, "goto", lambda self, url, **kw: orig(self, url, **{**kw, "timeout": 1500}))
+    out = site_check.browse(site, set(), set())
+    assert any("cdn.invalid/late.js" in b for b in out["slow.html"]), out
+    assert any("cdn.invalid/tap.js" in b for b in out["slow.html"]), out
+    assert any(b.startswith("UAT js-errors: page did not load") for b in out["slow.html"])
+
+
+def _slow_goto(monkeypatch, timeout_ms=1500, url=None):
+    import playwright.sync_api as pw
+    orig = pw.Page.goto   # uat.run_one waits 15 s for the load event; much less here
+    monkeypatch.setattr(pw.Page, "goto", lambda self, u, **kw: orig(self, url or u, **{**kw, "timeout": timeout_ms}))
+
+
+def _hang_png(monkeypatch, seconds=6):
+    import time
+
+    import site_check
+    real = site_check._Quiet.send_head
+
+    def hang(self):
+        if self.path.endswith("hang.png"):
+            time.sleep(seconds)
+        return real(self)
+    monkeypatch.setattr(site_check._Quiet, "send_head", hang)
+
+
+def test_a_page_stuck_in_a_loop_cannot_hang_the_publish(tmp_path, monkeypatch):
+    import time
+
+    import site_check
+    (tmp_path / "loop.html").write_text('<!doctype html><title>L</title><img src="hang.png"><button>a</button>'
+                                        "<script>setTimeout(() => { while (true) {} }, 100)</script>")
+    _hang_png(monkeypatch)
+    _slow_goto(monkeypatch)
+    t0 = time.time()
+    out = site_check.browse(tmp_path, set(), set())
+    assert time.time() - t0 < 90, "the slow-page watch must give up on a stuck page"
+    assert not any(site_check.blocks(b) for b in out.get("loop.html", []))   # broken, not unsafe: it goes up
+
+
+def test_one_control_that_cant_be_tapped_doesnt_skip_the_rest(tmp_path, monkeypatch):
+    import site_check
+    (tmp_path / "overlay.html").write_text(
+        '<!doctype html><title>O</title><img src="hang.png">'
+        '<div style="position:fixed;inset:0;z-index:9"></div>'                      # covers button a only
+        '<button id=a>a</button><button id=b style="position:relative;z-index:10" '
+        "onclick=\"const s = document.createElement('script'); s.src = 'https://cdn.invalid/tap2.js'; document.head.append(s)\">b</button>")
+    _hang_png(monkeypatch)
+    _slow_goto(monkeypatch)
+    out = site_check.browse(tmp_path, set(), set())
+    assert any("cdn.invalid/tap2.js" in b and site_check.blocks(b) for b in out["overlay.html"]), out
+
+
+def test_a_page_the_browser_never_showed_is_held_back(tmp_path, monkeypatch):
+    import site_check
+    (tmp_path / "c.html").write_text("<p>c</p>")
+    _slow_goto(monkeypatch, url="chrome://crash")   # the renderer dies: nothing on the page could be checked
+    out = site_check.browse(tmp_path, set(), set())
+    assert any(b.startswith("UAT unverified:") and site_check.blocks(b) for b in out["c.html"]), out
+
+
+def test_a_slow_page_that_crashes_while_watched_is_held_back(tmp_path, monkeypatch):
+    """Real browser: the renderer dies during the slow-page watch, so a load it would make later is never seen."""
+    import subprocess
+
+    import site_check
+    import uat
+    (tmp_path / "s.html").write_text('<!doctype html><title>S</title><img src="hang.png"><p>slow page</p>'
+                                     "<script>setTimeout(() => { const s = document.createElement('script');"
+                                     " s.src = 'https://cdn.invalid/late.js'; document.head.append(s); }, 2500)</script>")
+    _hang_png(monkeypatch)
+    _slow_goto(monkeypatch)
+    real_watch = uat.watch_slow_page
+
+    def crash_then_watch(page, cfg):
+        subprocess.run(["pkill", "-9", "-f", "--", "--type=renderer"], check=False)   # this test's browser is the only one
+        real_watch(page, cfg)
+    monkeypatch.setattr(uat, "watch_slow_page", crash_then_watch)
+    out = site_check.browse(tmp_path, set(), set())
+    assert any(b.startswith("UAT unverified:") and site_check.blocks(b) for b in out["s.html"]), out

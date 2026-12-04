@@ -256,7 +256,6 @@ config:
     repo: november_sprint
     title: November Sprint
     indexable: false
-    block_on_severity: high
 ideas:
 - title: 'Demo idea: share one lobby between two games'
   theme: platform

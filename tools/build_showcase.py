@@ -652,7 +652,7 @@ def capture(targets: dict[str, str], out: Path, crop: dict[str, int] | None = No
             how: dict[str, dict] | None = None, workers: int = 4) -> tuple[dict, dict]:
     """Phone-size screenshots of each page in light and dark mode, cut to the tile shape: the top of the page
     (skipping thumb_y px; without thumb_y, the middle of the screen), or the element `how[key]["selector"]` (centred), after opening `#hash` if given.
-    Also records JS and load errors so a broken page can be held back (a picture problem only warns). Returns key -> {"light", "dark"} and key -> errors."""
+    Also records JS and load errors, noted in the run log (they never hold a page back). Returns key -> {"light", "dark"} and key -> errors."""
     import uat
     w, h = (float(x) for x in str(ratio).split("/"))
     (out / "img").mkdir(parents=True, exist_ok=True)
@@ -676,7 +676,7 @@ def capture(targets: dict[str, str], out: Path, crop: dict[str, int] | None = No
             try:
                 pg.goto(url.split("#")[0] + (f"#{opt['hash']}" if opt.get("hash") else ""), wait_until="load", timeout=30000)
                 pg.wait_for_timeout(wait)
-            except Exception as ex:   # an unreachable page still gets a tile, just no picture (and is held back)
+            except Exception as ex:   # an unreachable page still gets a tile, just no picture
                 errs.append(f"load: {ex}"[:200])
                 return ok, errs
             vw, vh = SHOT["width"], SHOT["height"]
@@ -950,12 +950,10 @@ def main(argv: list[str]) -> int:
     shots, errors = capture(targets, out, crop, lay["thumb_ratio"], how) if targets else ({}, {})
     final = []
     for e in shown:
-        if e.get("file") and errors.get(e["key"]):   # a copied page that throws never goes up
-            held.append((e["key"], "JS error: " + errors[e["key"]][0]))
-            (out / e["key"] / "index.html").unlink(missing_ok=True)
-            continue
+        if e.get("file") and errors.get(e["key"]):   # a broken page still goes up (only security holds one back)
+            print(f"note       {e['key']}: JS error: {errors[e['key']][0]} (published anyway)")
         final.append(e)
-    tiles, newest = sprint_builds(rows, index.get("projects") or [], final, meta, owner, base,   # after the JS check
+    tiles, newest = sprint_builds(rows, index.get("projects") or [], final, meta, owner, base,
                                   cfg.get("sprint_titles"), cfg.get("sprint_section"), cfg.get("sprint_sections"))
     tmap = {str(k): str(v) for k, v in (cfg.get("theme_sections") or {}).items()}
     for t in tiles:   # a project's theme names its topic shelf, mapped where the shelf has another name (audio: music)

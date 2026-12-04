@@ -15,8 +15,9 @@ Every published page (not vendor/) must:
    - in a real browser (served over local HTTP, both viewports, after tapping controls): every request to another
      host except images, media and embedded pages must be a large dep locked in site_deps.lock.json (its CDN bytes
      re-checked against the lock right here) or a host in config.vendor.allow_data_hosts.
-2. still work (UAT on the published copy, uat.py's checks): no JS errors, console errors, failed requests,
-   blank render or errors after tapping controls.
+2. (reported, never blocking) whether it still works: UAT on the published copy, uat.py's checks (JS errors,
+   console errors, failed requests, blank render, errors after tapping controls). A broken picture or a slow
+   page is J's call, not a reason to take a page down; only the security checks in 1 hold a page back.
 
 The browser pass skips a page that passed it before (site_check_cache.json, which the refresh keeps in the private
 data repo): same page bytes, same bytes in every file of the site it loaded, same checks, settings and browser, and
@@ -46,8 +47,15 @@ from vendor import FOLDER, Vendor, unapproved  # noqa: E402
 # fonts, fetch/XHR, wasm, workers, beacons) must be a locked large dep, or a host in config.vendor.allow_data_hosts.
 HARMLESS_TYPES = {"image", "media", "document"}
 DATA_TYPES = {"fetch", "xhr"}   # the only request types allow_data_hosts exempts (never scripts, styles, fonts)
-# UAT checks a vendoring mistake could trip; layout checks (overflow, tap size, ...) are judged by the nightly UAT
-BREAKS = {"js-errors", "blank-render", "interaction-errors", "console-errors", "failed-requests"}
+# UAT checks worth a note in the run log (a vendoring mistake could trip them); they never block publishing.
+# Layout checks (overflow, tap size, ...) are judged by the nightly UAT.
+BREAKS = {"js-errors", "blank-render", "interaction-errors", "console-errors", "failed-requests", "unverified"}
+
+
+def blocks(problem: str) -> bool:
+    """Pure: does this browser-pass finding hold a page back? Only security does: a third-party load, or a page the
+    browser never showed (crashed, navigation failed), whose loads nobody could check."""
+    return not problem.startswith("UAT ") or problem.startswith("UAT unverified:")
 CACHE = HERE / "site_check_cache.json"   # pages that passed the browser pass; an input from the private data repo
 SELF = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]   # a change to this gate retests every page
 
@@ -216,7 +224,10 @@ def check(site: Path, v: Vendor, browser: bool = True, data_hosts: set[str] | No
             problems.setdefault(rel, []).extend(bad)
     if browser:
         for rel, bad in browse(site, set(verified), set(data_hosts or ()), cache).items():
-            problems.setdefault(rel, []).extend(bad)
+            for note in sorted({b for b in bad if not blocks(b)}):
+                print(f"note       {site.name}/{rel}: {note} (published anyway)")
+            if bad := [b for b in bad if blocks(b)]:
+                problems.setdefault(rel, []).extend(bad)
     return {k: sorted(set(b)) for k, b in problems.items() if b}
 
 
