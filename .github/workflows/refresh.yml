@@ -133,8 +133,8 @@ jobs:
         # Only checked pages (tools/build_site.py, tools/build_showcase.py). On the sprint site a page that loads a
         # third-party file neither self-hosted nor pinned by hash is held back on its own (tools/site_check.py
         # --drop-bad) and every link to it is removed there and on the homepage (tools/unlink.py); the rest publishes
-        # and the step fails at the end so it gets noticed. A site-wide problem, or any failure on the homepage, still
-        # blocks that site. Only security holds a page back: one that merely breaks in a browser (a missing picture, a
+        # and the step fails at the end so it gets noticed. A site-wide problem, or any security failure on the homepage,
+        # still blocks that site. Only security holds a page back: one that merely breaks in a browser (a missing picture, a
         # slow load, a JS error) still goes up, as it shipped, and the run log notes it. Details go to the private log.
         env:
           SITE_TOKEN: ${{ secrets.SITE_TOKEN }}

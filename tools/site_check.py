@@ -49,12 +49,13 @@ HARMLESS_TYPES = {"image", "media", "document"}
 DATA_TYPES = {"fetch", "xhr"}   # the only request types allow_data_hosts exempts (never scripts, styles, fonts)
 # UAT checks worth a note in the run log (a vendoring mistake could trip them); they never block publishing.
 # Layout checks (overflow, tap size, ...) are judged by the nightly UAT.
-BREAKS = {"js-errors", "blank-render", "interaction-errors", "console-errors", "failed-requests"}
+BREAKS = {"js-errors", "blank-render", "interaction-errors", "console-errors", "failed-requests", "unverified"}
 
 
 def blocks(problem: str) -> bool:
-    """Pure: does this browser-pass finding hold a page back? Only a third-party load (security) does."""
-    return not problem.startswith("UAT ")
+    """Pure: does this browser-pass finding hold a page back? Only security does: a third-party load, or a page the
+    browser never showed (crashed, navigation failed), whose loads nobody could check."""
+    return not problem.startswith("UAT ") or problem.startswith("UAT unverified:")
 CACHE = HERE / "site_check_cache.json"   # pages that passed the browser pass; an input from the private data repo
 SELF = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]   # a change to this gate retests every page
 

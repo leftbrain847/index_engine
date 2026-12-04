@@ -72,6 +72,23 @@ def as_artifact_host(html: str) -> str:
     return ARTIFACT_HOST_HEAD + html
 
 
+TAPS = "button, [role=button], [role=tab], nav a"
+
+
+def watch_slow_page(page, cfg: dict) -> None:
+    """A page that never fired "load" still runs: watch it a little longer and tap its controls, so the publish gate
+    sees the third-party loads it makes. Every call has its own time limit (a page stuck in a loop can't hang the run),
+    and each tap is tried on its own (one control behind an overlay doesn't skip the rest)."""
+    time.sleep(cfg["settle_ms"] / 1000)   # not page.wait_for_timeout: nothing here may depend on the page answering
+    controls = page.locator(TAPS)
+    for i in range(cfg["click_limit"]):
+        try:
+            controls.nth(i).click(timeout=1500, no_wait_after=True)
+        except Exception:
+            continue
+        time.sleep(0.25)
+
+
 def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[str, str], offline: bool = False,
             on_request=None, shot: str | None = None, titles: tuple[str, ...] = ()) -> list[dict]:
     """on_request(url, resource_type) sees every request, including ones a tap triggers (the publish gate uses it).
@@ -89,6 +106,8 @@ def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[st
         if on_request:
             page.on("request", lambda r: on_request(r.url, r.resource_type))
         page.on("requestfailed", lambda r: failed.append(f"{urlparse(r.url).netloc or 'local'}{urlparse(r.url).path[-40:]}"))
+        crashed: list[bool] = []
+        page.on("crash", lambda *_: crashed.append(True))
 
         def route(r):
             url = r.request.url
@@ -105,16 +124,12 @@ def run_one(browser, html_path: Path | str, name: str, cfg: dict, shims: dict[st
         try:
             page.goto(html_path if isinstance(html_path, str) else html_path.as_uri(), wait_until="load", timeout=15000)
         except Exception as e:
+            if crashed or page.url in ("", "about:blank"):   # never showed: nothing could be watched, so nothing is vouched for
+                add("unverified", f"{'browser crashed' if crashed else 'navigation failed'}: {str(e)[:100]}", vp_name)
+                ctx.close()
+                continue
             add("js-errors", f"page did not load: {str(e)[:100]}", vp_name)
-            # a slow page still runs: keep watching (and tapping) so the publish gate sees what it loads
-            try:
-                page.wait_for_timeout(cfg["settle_ms"])
-                for el in page.query_selector_all("button, [role=button], [role=tab], nav a")[: cfg["click_limit"]]:
-                    if el.is_visible():
-                        el.click(timeout=1500, no_wait_after=True)
-                        page.wait_for_timeout(250)
-            except Exception:
-                pass
+            watch_slow_page(page, cfg)
             ctx.close()
             continue
         load_ms = int((time.time() - t0) * 1000)

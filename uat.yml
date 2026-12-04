@@ -22,6 +22,7 @@ allowed_hosts:             # external loads that are fine (CDNs an artifact may 
 
 checks:
   js-errors:          {severity: critical, title: "JavaScript errors on load"}
+  unverified:         {severity: critical, title: "Page never showed (navigation failed or the browser crashed): nothing on it could be checked"}
   blank-render:       {severity: critical, title: "Page renders blank", min_text_chars: 20}
   interaction-errors: {severity: high,     title: "Errors after tapping controls"}
   console-errors:     {severity: high,     title: "Console errors"}

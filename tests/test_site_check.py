@@ -332,3 +332,57 @@ def test_a_page_that_never_finishes_loading_is_still_watched_for_third_party_loa
     assert any("cdn.invalid/late.js" in b for b in out["slow.html"]), out
     assert any("cdn.invalid/tap.js" in b for b in out["slow.html"]), out
     assert any(b.startswith("UAT js-errors: page did not load") for b in out["slow.html"])
+
+
+def _slow_goto(monkeypatch, timeout_ms=1500, url=None):
+    import playwright.sync_api as pw
+    orig = pw.Page.goto   # uat.run_one waits 15 s for the load event; much less here
+    monkeypatch.setattr(pw.Page, "goto", lambda self, u, **kw: orig(self, url or u, **{**kw, "timeout": timeout_ms}))
+
+
+def _hang_png(monkeypatch, seconds=6):
+    import time
+
+    import site_check
+    real = site_check._Quiet.send_head
+
+    def hang(self):
+        if self.path.endswith("hang.png"):
+            time.sleep(seconds)
+        return real(self)
+    monkeypatch.setattr(site_check._Quiet, "send_head", hang)
+
+
+def test_a_page_stuck_in_a_loop_cannot_hang_the_publish(tmp_path, monkeypatch):
+    import time
+
+    import site_check
+    (tmp_path / "loop.html").write_text('<!doctype html><title>L</title><img src="hang.png"><button>a</button>'
+                                        "<script>setTimeout(() => { while (true) {} }, 100)</script>")
+    _hang_png(monkeypatch)
+    _slow_goto(monkeypatch)
+    t0 = time.time()
+    out = site_check.browse(tmp_path, set(), set())
+    assert time.time() - t0 < 90, "the slow-page watch must give up on a stuck page"
+    assert not any(site_check.blocks(b) for b in out.get("loop.html", []))   # broken, not unsafe: it goes up
+
+
+def test_one_control_that_cant_be_tapped_doesnt_skip_the_rest(tmp_path, monkeypatch):
+    import site_check
+    (tmp_path / "overlay.html").write_text(
+        '<!doctype html><title>O</title><img src="hang.png">'
+        '<div style="position:fixed;inset:0;z-index:9"></div>'                      # covers button a only
+        '<button id=a>a</button><button id=b style="position:relative;z-index:10" '
+        "onclick=\"const s = document.createElement('script'); s.src = 'https://cdn.invalid/tap2.js'; document.head.append(s)\">b</button>")
+    _hang_png(monkeypatch)
+    _slow_goto(monkeypatch)
+    out = site_check.browse(tmp_path, set(), set())
+    assert any("cdn.invalid/tap2.js" in b and site_check.blocks(b) for b in out["overlay.html"]), out
+
+
+def test_a_page_the_browser_never_showed_is_held_back(tmp_path, monkeypatch):
+    import site_check
+    (tmp_path / "c.html").write_text("<p>c</p>")
+    _slow_goto(monkeypatch, url="chrome://crash")   # the renderer dies: nothing on the page could be checked
+    out = site_check.browse(tmp_path, set(), set())
+    assert any(b.startswith("UAT unverified:") and site_check.blocks(b) for b in out["c.html"]), out
