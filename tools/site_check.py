@@ -69,10 +69,17 @@ class _Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def send_head(self):
+        # the browser marks a service worker's script download; its later requests never reach the page's listener
+        if self.headers.get("Service-Worker") == "script":
+            self.server.saw_service_worker = True
+        return super().send_head()
+
 
 def serve(site: Path) -> ThreadingHTTPServer:
     """Serve the built site over HTTP on localhost, as GitHub Pages will (not file://)."""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Quiet, directory=str(site)))
+    srv.saw_service_worker = False
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -93,16 +100,9 @@ def own_files(requests: list[tuple[str, str]], origin: str) -> list[str]:
 
 
 def recordable(site: Path, files: list[str]) -> bool:
-    """Only a pass whose inputs the record can see is recorded. Not one that asked for a path that isn't a file
-    (a directory listing the local server makes up), nor one that uses a service worker (its own requests never
-    reach the page's request listener, so a change to them would go unseen)."""
-    for f in files:
-        p = site / f
-        if not p.is_file():
-            return False
-        if p.suffix.lower() in (".html", ".htm", ".js", ".mjs") and "serviceWorker" in p.read_text(errors="replace"):
-            return False
-    return True
+    """Only a pass whose inputs the record can see is recorded: not one that asked for a path that isn't a file
+    (a directory listing the local server makes up). Service workers are caught at run time (_Quiet.send_head)."""
+    return all((site / f).is_file() for f in files)
 
 
 def page_key(site: Path, rel: str, cfg: dict, allowed: set[str], data_hosts: set[str]) -> str:
@@ -172,6 +172,9 @@ def browse(site: Path, allowed: set[str], data_hosts: set[str], cache: Path | No
     finally:
         srv.shutdown()
     print(f"{site.name}: opened {len(todo)} page(s) in a browser; {len(reused)} unchanged since they passed, reused")
+    if srv.saw_service_worker:   # some page started one, and its requests are invisible: record no new passes
+        print(f"{site.name}: a page uses a service worker; no new passes recorded tonight")
+        results = {}
     if cache is not None:
         # this site's entries are replaced (pages gone from it drop out); the other site's are kept
         mine = {f"{site.name}/{r}": record[f"{site.name}/{r}"] for r in reused}

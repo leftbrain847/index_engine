@@ -219,13 +219,28 @@ def test_a_changed_gate_or_allowed_loads_retests_every_page(tmp_path):
                                  ("https://cdn.x/a.js", "script")], "http://127.0.0.1:9/") == ["d/x y.js", "index.html"]
 
 
-def test_passes_the_record_cant_see_into_are_not_recorded(tmp_path):
-    """A service worker's requests and a made-up directory listing never reach the page's request listener."""
+def test_a_page_that_asked_for_a_made_up_path_is_not_recorded(tmp_path):
     import site_check
     (tmp_path / "a.html").write_text("<p>a</p>")
-    (tmp_path / "sw.html").write_text("<script>navigator.serviceWorker.register('sw.js')</script>")
-    (tmp_path / "app.js").write_text("if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')")
     assert site_check.recordable(tmp_path, ["a.html"])
-    assert not site_check.recordable(tmp_path, ["sw.html"])
-    assert not site_check.recordable(tmp_path, ["a.html", "app.js"])
     assert not site_check.recordable(tmp_path, ["a.html", "plugins/index.html"])   # a directory listing, not a file
+
+
+def test_a_service_worker_anywhere_on_the_site_records_no_new_passes(tmp_path):
+    """Real browser. The worker is registered under a built-up name, so only the browser's own marker can tell."""
+    import json
+    from datetime import date
+
+    import site_check
+    site = tmp_path / "site"
+    site.mkdir()
+    ok = '<!doctype html><title>T</title><p>plain page with enough text to not be blank</p>'
+    (site / "plain.html").write_text(ok)
+    (site / "sw.js").write_text("self.addEventListener('fetch', () => {});")
+    (site / "pwa.html").write_text(ok + "<script>navigator['service' + 'Worker'].register('sw.js')</script>")
+    cache = tmp_path / "c.json"
+    assert site_check.browse(site, set(), set(), cache, date(2026, 12, 4)) == {}
+    assert json.loads(cache.read_text()) == {}
+    (site / "pwa.html").unlink()
+    site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
+    assert set(json.loads(cache.read_text())) == {"site/plain.html"}
