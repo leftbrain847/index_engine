@@ -16,6 +16,11 @@ on:
     - cron: "13 9 * * *"    # 4:13am ET (EST); 5:13am during EDT
     - cron: "13 11 * * *"   # 6:13am ET backup; the gate job's `if` repeats this string
   workflow_dispatch:         # "Run workflow" button, for when J asks to see a change live sooner
+    inputs:
+      sites_only:
+        description: "Sites only: test and publish the sprint site and homepage, skip grading (to see a new build fast)"
+        type: boolean
+        default: false
 permissions:
   contents: read             # GITHUB_TOKEN only reads this repo; `index` and the sites use the PATs above
 concurrency:
@@ -85,9 +90,12 @@ jobs:
           n=$(cat "$RUNNER_TEMP/clone_failures" 2>/dev/null || echo 0)
           if [ "$n" -gt 0 ]; then echo "::warning::$n repos failed to clone (names in the run log)"; fi
       - name: Rebuild index, grade repos, UAT, pages
+        env:
+          SITES_ONLY: ${{ inputs.sites_only && '1' || '' }}   # empty on the schedule (no inputs)
         run: tools/quiet.sh "$LOG" regenerate tools/regenerate.sh "$RUNNER_TEMP/scan"
       - name: Commit the results to the private repo
         id: commit
+        if: ${{ !inputs.sites_only }}   # a sites-only run made no new grades: last night's results stay as they are
         env:
           INDEX_WRITE_TOKEN: ${{ secrets.INDEX_WRITE_TOKEN }}
           SCRUB_READ_TOKEN: ${{ secrets.INDEX_READ_TOKEN }}   # only to blank it out of the run log
@@ -121,6 +129,7 @@ jobs:
           echo "::error::could not push the refresh after 3 tries; nothing was overwritten, rerun the workflow"
           exit 1
       - name: Publish the public sites (sprint + homepage)
+        id: publish
         # Only checked pages (tools/build_site.py, tools/build_showcase.py). On the sprint site a page that loads a
         # third-party file neither self-hosted nor pinned by hash, or breaks in a browser, is held back on its own
         # (tools/site_check.py --drop-bad) and every link to it is removed there and on the homepage
@@ -179,9 +188,10 @@ jobs:
           fi
           if [ -s "$dropped" ] || [ -n "$failed" ]; then exit 1; fi
       - name: Save the publish check's record to the private repo
-        # tools/site_check.py records the pages that passed, so tomorrow it only opens pages that changed. It runs
-        # after the results commit, so its record gets a commit of its own. Losing it only costs time: never fails.
-        if: ${{ !cancelled() && steps.commit.outcome == 'success' }}
+        # tools/site_check.py records the pages that passed, so the next run only opens pages that changed. The
+        # publish step comes after the results commit (or a sites-only run has none), so the record gets a commit of
+        # its own. Runs whenever the publish step ran. Losing the record only costs time: this step never fails.
+        if: ${{ !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
         env:
           INDEX_WRITE_TOKEN: ${{ secrets.INDEX_WRITE_TOKEN }}
         run: |

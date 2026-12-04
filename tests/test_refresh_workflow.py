@@ -161,3 +161,32 @@ def test_cli_errors_print_no_paths(tmp_path, capsys, monkeypatch):
     assert split.main(["split.py", "copy-out", str(tmp_path)]) == 1
     err = capsys.readouterr().err
     assert "private_repo" not in err and "OSError" in err
+
+
+@pytest.mark.parametrize("sites_only", ["", "1"])
+def test_sites_only_runs_just_the_page_tests_and_the_two_sites(tmp_path, sites_only):
+    """tools/regenerate.sh with a stub python: the sites-only button skips grading, the control center and the artifact."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "python").write_text(f'#!/bin/sh\necho "$1" >> {tmp_path}/ran\n')
+    (bin_ / "python").chmod(0o755)
+    env = {"PATH": f"{bin_}:/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path), "SITES_ONLY": sites_only}
+    r = subprocess.run(["bash", str(ROOT / "tools/regenerate.sh"), str(tmp_path / "scan")], cwd=tmp_path, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    ran = (tmp_path / "ran").read_text().split()
+    sites = ["tools/build_demo.py", "uat.py", "tools/build_site.py", "tools/build_showcase.py"]
+    if sites_only:
+        assert ran == sites
+    else:
+        assert ran == ["index.py", "control.py", "tools/build_demo.py", "uat.py", "tools/build_artifact.py",
+                       "tools/build_site.py", "tools/build_showcase.py"]
+
+
+def test_sites_only_never_commits_results_and_the_schedule_never_sets_it():
+    steps = {st.get("name"): st for st in REFRESH["jobs"]["refresh"]["steps"]}
+    assert triggers(REFRESH)["workflow_dispatch"]["inputs"]["sites_only"]["default"] is False
+    assert steps["Commit the results to the private repo"]["if"] == "${{ !inputs.sites_only }}"
+    assert "inputs.sites_only" in steps["Rebuild index, grade repos, UAT, pages"]["env"]["SITES_ONLY"]
+    # the commit step's mid-run retry regenerates in full: it never sees SITES_ONLY
+    assert "SITES_ONLY" not in str(steps["Commit the results to the private repo"].get("env"))
