@@ -52,7 +52,7 @@ jobs:
     # gate is skipped on the main schedule and manual runs (no output: refresh runs). Fails open.
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35   # the publish gate opens every page in a browser
+    timeout-minutes: 45   # normally ~20; a night that retests every page (uat.py changed) took 33
     env:
       OWNER: ${{ github.repository_owner }}
     defaults:
