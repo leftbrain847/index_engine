@@ -65,10 +65,11 @@ def runtime_violations(requests: list[tuple[str, str]], allowed: set[str], own: 
                    and not (t in DATA_TYPES and urlparse(u).hostname in data_hosts)})
 
 
-# kinds of download (the browser's Sec-Fetch-Dest) a page's request listener reports. Service workers, shared workers
-# and worklets download outside it, and a file they fetch may also be fetched by another page, which hides it from
-# the served-vs-seen comparison: any download of another kind stops new passes being recorded for the site.
-LISTENER_SEES = {"document", "iframe", "frame", "script", "style", "image", "font", "empty", "worker", "audio",
+# kinds of download (the browser's Sec-Fetch-Dest) a page's request listener reports. Workers of every kind (a worker
+# started by a worker, service and shared workers) and worklets download outside it, and a file they fetch may also be
+# fetched by another page, which hides it from the served-vs-seen comparison: any download of another kind stops new
+# passes being recorded for the site that night. A site with workers is then opened in full: slower, never less safe.
+LISTENER_SEES = {"document", "iframe", "frame", "script", "style", "image", "font", "empty", "json", "audio",
                  "video", "track", "manifest", "object", "embed"}
 
 

@@ -236,6 +236,7 @@ CLASSIC, MODULE = "importScripts('lib.js');", "import './lib.js';"   # what the 
     ("new SharedWorker('w.js')", CLASSIC),
     ("CSS.paintWorklet.addModule('w.js')", MODULE),
     ("new AudioContext().audioWorklet.addModule('w.js')", MODULE),
+    ("new Worker('w0.js')", CLASSIC),                                   # w0.js starts w.js: a worker inside a worker
 ])
 def test_a_change_to_what_a_worker_or_worklet_imports_reopens_the_page(tmp_path, monkeypatch, start, worker):
     """Real browser: workers and worklets fetch files the page's request listener may never see. Either the record
@@ -250,16 +251,18 @@ def test_a_change_to_what_a_worker_or_worklet_imports_reopens_the_page(tmp_path,
     (site / "plain.html").write_text(ok)
     (site / "w.js").write_text(worker + "\n")
     (site / "lib.js").write_text("// imported by the worker\n")
+    (site / "w0.js").write_text("new Worker('w.js');\n")
     (site / "uses.html").write_text(ok + f"<script>try {{ {start} }} catch (e) {{}}</script>")
     # another page fetching the same files must not hide them (the served-vs-seen comparison alone would miss it)
-    (site / "other.html").write_text(ok + "<script>fetch('w.js'); fetch('lib.js')</script>")
+    (site / "other.html").write_text(ok + "<script>fetch('w.js'); fetch('lib.js'); fetch('w0.js')</script>")
     cache, opened, real = tmp_path / "c.json", [], uat.parallel
     monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: opened.extend(items) or real(fn, items, w, launch))
     site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
-    (site / "lib.js").write_text("// changed\n")
-    opened.clear()
-    site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
-    assert "uses.html" in opened
+    for f in ("w.js", "lib.js", "w0.js"):   # whichever file the listener missed, its change must reopen the page
+        (site / f).write_text((site / f).read_text() + "// changed\n")
+        opened.clear()
+        site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
+        assert "uses.html" in opened, f
 
 
 def test_files_served_that_no_listener_saw_record_no_new_passes(tmp_path, monkeypatch):
