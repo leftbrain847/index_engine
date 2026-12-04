@@ -217,3 +217,15 @@ def test_a_changed_gate_or_allowed_loads_retests_every_page(tmp_path):
     assert k() == k() and k() != k(allowed={"https://cdn.x/a.js"}) and k() != k(hosts={"api.x"})
     assert site_check.own_files([("http://127.0.0.1:9/", "document"), ("http://127.0.0.1:9/d/x%20y.js?v=2", "script"),
                                  ("https://cdn.x/a.js", "script")], "http://127.0.0.1:9/") == ["d/x y.js", "index.html"]
+
+
+def test_passes_the_record_cant_see_into_are_not_recorded(tmp_path):
+    """A service worker's requests and a made-up directory listing never reach the page's request listener."""
+    import site_check
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    (tmp_path / "sw.html").write_text("<script>navigator.serviceWorker.register('sw.js')</script>")
+    (tmp_path / "app.js").write_text("if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')")
+    assert site_check.recordable(tmp_path, ["a.html"])
+    assert not site_check.recordable(tmp_path, ["sw.html"])
+    assert not site_check.recordable(tmp_path, ["a.html", "app.js"])
+    assert not site_check.recordable(tmp_path, ["a.html", "plugins/index.html"])   # a directory listing, not a file

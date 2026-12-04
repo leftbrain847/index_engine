@@ -186,14 +186,15 @@ jobs:
           INDEX_WRITE_TOKEN: ${{ secrets.INDEX_WRITE_TOKEN }}
         run: |
           set -uo pipefail
+          token="$INDEX_WRITE_TOKEN"; unset INDEX_WRITE_TOKEN   # a shell variable from here on: git never sees it
           f=site_check_cache.json
           [ -f "$f" ] || { echo "no publish-check record this run"; exit 0; }
-          b64=$(printf 'x-access-token:%s' "$INDEX_WRITE_TOKEN" | base64 -w0)
+          b64=$(printf 'x-access-token:%s' "$token" | base64 -w0)
           echo "::add-mask::$b64"
           auth="Authorization: basic $b64"
           cd ../data || exit 0
           for attempt in 1 2 3; do
-            git -c "http.extraheader=$auth" fetch -q origin main && git reset -q --hard origin/main || break
+            git -c "http.extraheader=$auth" fetch -q origin main 2>/dev/null && git reset -q --hard origin/main || break
             cp "../engine/$f" "$f"
             git add -- "$f"
             if git diff --cached --quiet; then echo "publish-check record unchanged"; exit 0; fi

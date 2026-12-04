@@ -92,6 +92,19 @@ def own_files(requests: list[tuple[str, str]], origin: str) -> list[str]:
     return sorted(out)
 
 
+def recordable(site: Path, files: list[str]) -> bool:
+    """Only a pass whose inputs the record can see is recorded. Not one that asked for a path that isn't a file
+    (a directory listing the local server makes up), nor one that uses a service worker (its own requests never
+    reach the page's request listener, so a change to them would go unseen)."""
+    for f in files:
+        p = site / f
+        if not p.is_file():
+            return False
+        if p.suffix.lower() in (".html", ".htm", ".js", ".mjs") and "serviceWorker" in p.read_text(errors="replace"):
+            return False
+    return True
+
+
 def page_key(site: Path, rel: str, cfg: dict, allowed: set[str], data_hosts: set[str]) -> str:
     """Same page bytes, checks, settings, allowed loads, gate code and browser: same verdict (uat.fingerprint)."""
     import uat
@@ -164,7 +177,7 @@ def browse(site: Path, allowed: set[str], data_hosts: set[str], cache: Path | No
         mine = {f"{site.name}/{r}": record[f"{site.name}/{r}"] for r in reused}
         mine.update({f"{site.name}/{r}": {"key": keys[r], "passed_on": today.isoformat(),
                                           "files": {f: file_hash(site, f) for f in loaded.get(r, [r])}}
-                     for r, bad in results.items() if not bad})
+                     for r, bad in results.items() if not bad and recordable(site, loaded.get(r, [r]))})
         rest = {k: v for k, v in record.items() if not k.startswith(site.name + "/")}
         cache.write_text(json.dumps(dict(sorted({**rest, **mine}.items())), indent=1) + "\n")
     return out
