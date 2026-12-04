@@ -190,3 +190,6 @@ def test_sites_only_never_commits_results_and_the_schedule_never_sets_it():
     assert "inputs.sites_only" in steps["Rebuild index, grade repos, UAT, pages"]["env"]["SITES_ONLY"]
     # the commit step's mid-run retry regenerates in full: it never sees SITES_ONLY
     assert "SITES_ONLY" not in str(steps["Commit the results to the private repo"].get("env"))
+    # the record is saved whenever publishing ran, which a sites-only run does without a results commit
+    assert "steps.publish.outcome" in steps["Save the publish check's record to the private repo"]["if"]
+    assert "steps.commit" not in steps["Save the publish check's record to the private repo"]["if"]
