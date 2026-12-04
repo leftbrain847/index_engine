@@ -70,16 +70,17 @@ class _Quiet(SimpleHTTPRequestHandler):
         pass
 
     def send_head(self):
-        # the browser marks a service worker's script download; its later requests never reach the page's listener
-        if self.headers.get("Service-Worker") == "script":
-            self.server.saw_service_worker = True
+        # everything served, to compare with what the pages' request listeners saw: workers, worklets and service
+        # workers fetch files the listener never hears about
+        with self.server.lock:
+            self.server.served.add(site_path(self.path))
         return super().send_head()
 
 
 def serve(site: Path) -> ThreadingHTTPServer:
     """Serve the built site over HTTP on localhost, as GitHub Pages will (not file://)."""
     srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Quiet, directory=str(site)))
-    srv.saw_service_worker = False
+    srv.served, srv.lock = set(), threading.Lock()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -89,19 +90,20 @@ def file_hash(site: Path, rel: str) -> str:
     return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "missing"
 
 
+def site_path(url: str) -> str:
+    """Pure: a URL or request path on the local server -> the site file it names."""
+    rel = unquote(urlparse(url).path).lstrip("/")
+    return rel + "index.html" if rel == "" or rel.endswith("/") else rel
+
+
 def own_files(requests: list[tuple[str, str]], origin: str) -> list[str]:
     """Pure: the site files (paths relative to the site) a page asked the local server for."""
-    out = set()
-    for u, _ in requests:
-        if u.startswith(origin):
-            rel = unquote(urlparse(u).path).lstrip("/")
-            out.add(rel + "index.html" if rel == "" or rel.endswith("/") else rel)
-    return sorted(out)
+    return sorted({site_path(u) for u, _ in requests if u.startswith(origin)})
 
 
 def recordable(site: Path, files: list[str]) -> bool:
     """Only a pass whose inputs the record can see is recorded: not one that asked for a path that isn't a file
-    (a directory listing the local server makes up). Service workers are caught at run time (_Quiet.send_head)."""
+    (a directory listing the local server makes up). Workers are caught at run time (browse: served vs seen)."""
     return all((site / f).is_file() for f in files)
 
 
@@ -172,8 +174,9 @@ def browse(site: Path, allowed: set[str], data_hosts: set[str], cache: Path | No
     finally:
         srv.shutdown()
     print(f"{site.name}: opened {len(todo)} page(s) in a browser; {len(reused)} unchanged since they passed, reused")
-    if srv.saw_service_worker:   # some page started one, and its requests are invisible: record no new passes
-        print(f"{site.name}: a page uses a service worker; no new passes recorded tonight")
+    unseen = srv.served - {f for fs in loaded.values() for f in fs}
+    if unseen:   # a worker or worklet fetched files no page's listener saw: a pass can't vouch for them
+        print(f"{site.name}: {len(unseen)} file(s) served that no page's listener saw (workers?); no new passes recorded")
         results = {}
     if cache is not None:
         # this site's entries are replaced (pages gone from it drop out); the other site's are kept

@@ -1,6 +1,8 @@
 """Integrity hashes for large CDN files, and the publish gate (tools/vendor.py + tools/site_check.py).
 No network needed: fetch is faked; the browser test passes offline too."""
 import sys
+
+import pytest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -226,21 +228,53 @@ def test_a_page_that_asked_for_a_made_up_path_is_not_recorded(tmp_path):
     assert not site_check.recordable(tmp_path, ["a.html", "plugins/index.html"])   # a directory listing, not a file
 
 
-def test_a_service_worker_anywhere_on_the_site_records_no_new_passes(tmp_path):
-    """Real browser. The worker is registered under a built-up name, so only the browser's own marker can tell."""
-    import json
+CLASSIC, MODULE = "importScripts('lib.js');", "import './lib.js';"   # what the worker or worklet pulls in
+
+
+@pytest.mark.parametrize("start, worker", [
+    ("navigator['service' + 'Worker'].register('w.js')", CLASSIC),   # name built up: no text search finds it
+    ("new SharedWorker('w.js')", CLASSIC),
+    ("CSS.paintWorklet.addModule('w.js')", MODULE),
+    ("new AudioContext().audioWorklet.addModule('w.js')", MODULE),
+])
+def test_a_change_to_what_a_worker_or_worklet_imports_reopens_the_page(tmp_path, monkeypatch, start, worker):
+    """Real browser: workers and worklets fetch files the page's request listener may never see. Either the record
+    covers them, or nothing new is recorded for the site: a changed import always reopens the page."""
     from datetime import date
 
     import site_check
+    import uat
     site = tmp_path / "site"
     site.mkdir()
     ok = '<!doctype html><title>T</title><p>plain page with enough text to not be blank</p>'
     (site / "plain.html").write_text(ok)
-    (site / "sw.js").write_text("self.addEventListener('fetch', () => {});")
-    (site / "pwa.html").write_text(ok + "<script>navigator['service' + 'Worker'].register('sw.js')</script>")
-    cache = tmp_path / "c.json"
-    assert site_check.browse(site, set(), set(), cache, date(2026, 12, 4)) == {}
-    assert json.loads(cache.read_text()) == {}
-    (site / "pwa.html").unlink()
+    (site / "w.js").write_text(worker + "\n")
+    (site / "lib.js").write_text("// imported by the worker\n")
+    (site / "uses.html").write_text(ok + f"<script>try {{ {start} }} catch (e) {{}}</script>")
+    cache, opened, real = tmp_path / "c.json", [], uat.parallel
+    monkeypatch.setattr(uat, "parallel", lambda fn, items, w, launch=None: opened.extend(items) or real(fn, items, w, launch))
     site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
-    assert set(json.loads(cache.read_text())) == {"site/plain.html"}
+    (site / "lib.js").write_text("// changed\n")
+    opened.clear()
+    site_check.browse(site, set(), set(), cache, date(2026, 12, 4))
+    assert "uses.html" in opened
+
+
+def test_files_served_that_no_listener_saw_record_no_new_passes(tmp_path, monkeypatch):
+    import json
+    from datetime import date
+
+    import site_check
+    import uat
+    (tmp_path / "a.html").write_text("<p>a</p>")
+    (tmp_path / "hidden.js").write_text("//")
+
+    def fake_parallel(fn, items, workers, launch=None):
+        for srv in [o for o in __import__("gc").get_objects() if isinstance(o, site_check.ThreadingHTTPServer)]:
+            if getattr(srv, "served", None) is not None:
+                srv.served.add("hidden.js")   # as if a worklet fetched it out of the listener's sight
+        return [[] for _ in items]
+    monkeypatch.setattr(uat, "parallel", fake_parallel)
+    cache = tmp_path / "c.json"
+    site_check.browse(tmp_path, set(), set(), cache, date(2026, 12, 4))
+    assert json.loads(cache.read_text()) == {}
