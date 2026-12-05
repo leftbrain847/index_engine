@@ -143,10 +143,10 @@ def test_public_log_never_names_a_private_repo():
     assert "public_one" in text and "secret_project" not in text and "1 private repos" in text
 
 
-def test_no_token_is_a_notice_not_a_crash(monkeypatch, capsys):
+def test_no_token_fails_the_run_instead_of_passing_quietly(monkeypatch, capsys):
     monkeypatch.delenv("SETTINGS_TOKEN", raising=False)
-    assert rs.main([]) == 0
-    assert "not set" in capsys.readouterr().out
+    assert rs.main(["--only", "x"]) == 1
+    assert "::error::SETTINGS_TOKEN is not set" in capsys.readouterr().out
 
 
 def test_settings_job_holds_only_its_own_token_and_reads_no_other_repo():
@@ -241,7 +241,8 @@ def test_compiled_baseline_runs_without_site_packages(tmp_path):
     env = {k: v for k, v in os.environ.items() if k != "SETTINGS_TOKEN"}
     r = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "tools/repo_settings.py"), "--baseline",
                         str(tmp_path / "b.json")], capture_output=True, text=True, env=env)
-    assert r.returncode == 0 and "not set" in r.stdout
+    # ran stdlib-only (no ImportError) and stopped at the missing token, as a failure
+    assert r.returncode == 1 and "is not set" in r.stdout and "Traceback" not in r.stderr
 
 
 # --- manual, targeted runs (no schedule) ---
@@ -261,9 +262,68 @@ def test_the_repo_input_reaches_the_tool_as_env_not_shell_text():
 
 
 def test_only_targets_one_repo_and_applies_whatever_its_age():
-    fake = Fake([repo("old", created="2025-01-01T00:00:00Z"), repo("other")])
+    fake = Fake([repo("old", created="2025-01-01T00:00:00Z")])
     results = run(fake, only="OLD", mode="apply")
     assert [r.name for r in results] == ["old"] and results[0].changed
+
+
+def test_a_token_that_sees_other_repos_is_refused_before_any_change():
+    fake = Fake([repo("new"), repo("other"), repo("secret_project", private=True)])
+    with pytest.raises(rs.ScopeError, match="can see 2 repo") as e:
+        run(fake, only="new", mode="apply")
+    assert fake.writes == []
+    assert "other" not in str(e.value) and "secret_project" not in str(e.value)   # counts only, never names
+    with pytest.raises(rs.ScopeError):
+        run(Fake([repo("new", created="2026-12-02T00:00:00Z"), repo("old", created="2025-01-01T00:00:00Z")]),
+            new_days=3, mode="apply")
+
+
+def test_scope_refusal_fails_the_run(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("SETTINGS_TOKEN", "t")
+    baseline = tmp_path / "b.json"
+    baseline.write_text(__import__("json").dumps(CFG))
+    real = rs.Api
+    monkeypatch.setattr(rs, "Api", lambda token: real(token, send=Fake([repo("new"), repo("other")])))
+    assert rs.main(["--baseline", str(baseline), "--only", "new"]) == 1
+    out = capsys.readouterr().out
+    assert "::error::SETTINGS_TOKEN can see 1 repo" in out and "other" not in out
+
+
+def test_full_runs_without_a_target_have_no_scope_check():
+    assert len(run(Fake([repo("a"), repo("b")]), mode="report")) == 2
+
+
+def test_collaborators_and_deploy_keys_are_reported_read_only():
+    fake = Fake([repo("new")], reads={"/collaborators?affiliation=direct&per_page=100": [{"login": "x"}],
+                                     "/keys?per_page=100": [{"id": 1}, {"id": 2}]})
+    (r,) = run(fake, only="new", mode="apply")
+    assert r.access == ["1 direct collaborators", "2 deploy keys"]
+    assert not any("/collaborators" in p or "/keys" in p for _, p in fake.writes)
+    lines, _ = rs.report([r], "apply")
+    assert "CHECK ACCESS: 1 direct collaborators, 2 deploy keys" in "\n".join(lines)
+    # a token that can't read them says so, and it's a warning, not a failure
+    (r,) = run(Fake([repo("new")], reads={"/keys?per_page=100": 403}), only="new", mode="apply")
+    assert r.access == ["deploy keys: could not check (HTTP 403)"] and not r.failed
+    # a clean new repo reports nothing
+    (r,) = run(Fake([repo("new")]), only="new", mode="apply")
+    assert r.access == []
+
+
+def test_private_repo_access_is_counted_never_named():
+    fake = Fake([repo("secret_project", private=True)], reads={"/keys?per_page=100": [{"id": 1}]})
+    lines, _ = rs.report(run(fake, only="secret_project", mode="apply"), "apply")
+    text = "\n".join(lines)
+    assert "secret_project" not in text and "1 with collaborators or deploy keys to check" in text
+
+
+def test_workflow_requires_a_repo_and_installs_yaml_by_hash():
+    on = SETTINGS.get("on", SETTINGS.get(True))
+    assert on["workflow_dispatch"]["inputs"]["repo"]["required"] is True
+    steps = SETTINGS["jobs"]["settings"]["steps"]
+    install = next(st["run"] for st in steps if "pip install" in str(st.get("run")))
+    assert "--require-hashes" in install and "--only-binary=:all:" in install
+    req = (ROOT / "tools" / "settings-requirements.txt").read_text()
+    assert req.count("--hash=sha256:") >= 1 and "pyyaml==6.0.3" in req
 
 
 def test_new_days_targets_only_recent_repos():

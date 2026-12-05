@@ -39,12 +39,18 @@ ALLOWED = [   # (method, path regex): everything this tool may ever ask GitHub
     ("GET", _R + r"/actions/workflows\?.*"),
     ("GET", _R + r"/pages"), ("POST", _R + r"/pages"),
     ("GET", _R + r"/rulesets"), ("POST", _R + r"/rulesets"),
+    # read-only, after applying: who else can write to the repo (a backdoor would outlive a one-day token)
+    ("GET", _R + r"/collaborators\?affiliation=direct&per_page=100"), ("GET", _R + r"/keys\?per_page=100"),
 ]
 UNAVAILABLE = (403, 404, 409, 422)   # the plan or repo doesn't offer it: a note, not a failure
 
 
 class Refused(Exception):
     pass
+
+
+class ScopeError(Exception):
+    """The token can see more than the repos this run targets: SETTINGS_TOKEN must be made for this run's repo only."""
 
 
 class HttpError(Exception):
@@ -91,6 +97,7 @@ class Result:
     changed: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)     # not offered here, or report-only by design
     failed: list[str] = field(default_factory=list)
+    access: list[str] = field(default_factory=list)    # write access beyond the owner (collaborators, deploy keys)
 
 
 def load(path: Path = ROOT / "repo_settings.yml") -> dict:
@@ -239,18 +246,50 @@ def pick(repos: list[dict], only: str | None = None, new_days: int | None = None
     return repos
 
 
+def check_scope(visible: list[dict], picked: list[dict]) -> None:
+    """A targeted run needs a token made for its repo only: refuse (before any change) if it can see others.
+    The message carries counts only, never a name, since the extra repos may be private."""
+    extra = len({r["name"] for r in visible} - {r["name"] for r in picked})
+    if extra:
+        raise ScopeError(f"SETTINGS_TOKEN can see {extra} repo(s) beyond this run's target; nothing was changed. "
+                         "Create a token for this one repo only (see the workflow's notes) and run again")
+
+
+def check_access(api: Api, repo: dict) -> list[str]:
+    """Read-only: direct collaborators and deploy keys. A new repo should have neither, so any count stands out."""
+    base = f"/repos/{repo['full_name']}"
+    out = []
+    for label, path in (("direct collaborators", "/collaborators?affiliation=direct&per_page=100"),
+                        ("deploy keys", "/keys?per_page=100")):
+        try:
+            n = len(api.call("GET", base + path))
+        except HttpError as e:
+            out.append(f"{label}: could not check ({e})")
+            continue
+        if n:
+            out.append(f"{n} {label}")
+    return out
+
+
 def run(api: Api, cfg: dict, only: str | None = None, new_days: int | None = None) -> list[Result]:
     skip = set(cfg.get("never_touch", []))
     out = []
     targeted = only is not None or new_days is not None
-    for repo in pick(list_repos(api), only, new_days):
+    visible = list_repos(api)
+    picked = pick(visible, only, new_days)
+    if targeted:
+        check_scope(visible, picked)
+    for repo in picked:
         if targeted:   # a repo J picked by hand (or a brand-new one) gets the baseline whatever its creation date
             cfg = {**cfg, "apply_also": list(cfg.get("apply_also", [])) + [repo["name"]]}
         if repo["name"] in skip or (cfg.get("skip_archived") and repo.get("archived")) \
                 or (cfg.get("skip_forks") and repo.get("fork")):
             continue
         try:
-            out.append(check_repo(api, repo, cfg))
+            res = check_repo(api, repo, cfg)
+            if targeted:
+                res.access = check_access(api, repo)
+            out.append(res)
         except Exception as e:   # one bad repo never stops the rest; the type only, so no repo name is echoed
             out.append(Result(repo["name"], repo["private"], False, failed=[f"error: {type(e).__name__}"]))
     return out
@@ -269,12 +308,15 @@ def report(results: list[Result], mode: str) -> tuple[list[str], bool]:
                         + ", ".join(left))
         if r.failed:
             bits.append("FAILED " + "; ".join(r.failed))
+        if r.access:
+            bits.append("CHECK ACCESS: " + ", ".join(r.access))
         if bits:
             lines.append(f"{r.name}: " + " | ".join(bits))
     priv = [r for r in results if r.private]
     if priv:
         lines.append(f"{len(priv)} private repos: {sum(bool(r.drift) for r in priv)} differ, "
-                     f"{sum(len(r.changed) for r in priv)} settings set, {sum(bool(r.failed) for r in priv)} with failures")
+                     f"{sum(len(r.changed) for r in priv)} settings set, {sum(bool(r.failed) for r in priv)} with failures, "
+                     f"{sum(bool(r.access) for r in priv)} with collaborators or deploy keys to check")
     pub = [r for r in results if not r.private]
     lines.append(f"mode {mode}: {len(results)} repos checked ({len(pub)} public), "
                  f"{sum(len(r.changed) for r in results)} settings set, {sum(not r.drift and not r.failed for r in results)} already match, "
@@ -300,20 +342,26 @@ def main(argv=None) -> int:
         print(json.dumps(load(Path(args.config))))
         return 0
     token = os.environ.get("SETTINGS_TOKEN", "")
-    if not token:
-        print("::notice::SETTINGS_TOKEN not set; repo settings not checked")
-        return 0
+    if not token:   # a run that changed nothing must not look like a pass
+        print("::error::SETTINGS_TOKEN is not set: nothing was checked or changed. Add a token made for this repo only "
+              "to the repo_settings environment (see the workflow's notes) and run again")
+        return 1
     cfg = json.loads(Path(args.baseline).read_text()) if args.baseline else load(Path(args.config))
     try:
         results = run(Api(token), cfg, args.only, args.new_days)
     except HttpError as e:
         print(f"::error::could not list repos ({e}); check SETTINGS_TOKEN")
         return 1
+    except ScopeError as e:
+        print(f"::error::{e}")
+        return 1
     if args.only is not None and not results:
         print("::error::no repo by that name, or it is in never_touch, archived or a fork")
         return 1
     lines, failed = report(results, cfg["mode"])
     print("\n".join(lines))
+    if any(r.access for r in results):
+        print("::warning::the repo has collaborators or deploy keys (or they couldn't be read): check they're expected")
     return 1 if failed else 0
 
 
