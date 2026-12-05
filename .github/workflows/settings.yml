@@ -1,21 +1,27 @@
 # Applies repo_settings.yml to a repo J just created (GitHub copies files from a template, never settings).
-# Manual only: Actions -> repo-settings -> Run workflow, right after creating a repo. Nothing runs it on a schedule,
-# so SETTINGS_TOKEN (admin on every repo) is in use only on a run J started and then approved.
-# SETTINGS_TOKEN lives in the `repo_settings` environment: main may deploy to it, and J is its required reviewer,
-# so a pushed branch can't use it and a merged change can't use it without J's tap. The `if` repeats the main check.
+# Manual only: Actions -> repo-settings -> Run workflow (from main), right after creating a repo.
+#
+# SETTINGS_TOKEN is made fresh for each run, for that one repo, and expires the next day:
+#   1. Open (resource owner, name, expiry and permissions are pre-filled; choose the one new repo under
+#      "Only select repositories"):
+#      https://github.com/settings/personal-access-tokens/new?name=repo-settings&target_name=leftbrain847&expires_in=1&administration=write&pages=write
+#   2. Paste it as the SETTINGS_TOKEN secret of the `repo_settings` environment (Settings -> Environments).
+#   3. Run this workflow with the repo's name and approve it (J is the environment's required reviewer; only main
+#      may deploy to it, and the `if` below repeats that check).
+#   4. Delete the token (or let it expire).
+# The tool refuses to change anything if the token can see more than that repo, fails when the token is missing,
+# and reports any direct collaborators or deploy keys (a new repo should have none).
 # Its own workflow and job so the token never shares a runner with the engine or any repo's files: it checks out only
-# this repo and reads only repo metadata. Output names public repos only. The `repo` input is public (run page and
-# step log), so leave it blank for a private repo (blank = repos created in the last 3 days).
+# this repo and reads only repo metadata. The `repo` input is public (run page and step log): public repos only.
 name: repo-settings
 
 on:
   workflow_dispatch:
     inputs:
       repo:
-        description: "Repo name (public repos only; blank = every repo created in the last 3 days)"
-        required: false
+        description: "Repo name (public repos only); SETTINGS_TOKEN must be made for this repo only"
+        required: true
         type: string
-        default: ""
 
 permissions: {}
 
@@ -37,19 +43,15 @@ jobs:
           persist-credentials: false
       - name: Read the baseline
         # yaml is only imported here, with no token around; the next step runs stdlib-only Python (-I -S: no
-        # site-packages, so no installed package or .pth file can run while the token is in the environment)
+        # site-packages, so no installed package or .pth file can run while the token is in the environment).
+        # Installed by hash, wheels only: a swapped file can't run here and rewrite the tool before the next step.
         run: |
-          pip install -q pyyaml==6.0.3
+          pip install -q --require-hashes --only-binary=:all: -r tools/settings-requirements.txt
           python tools/repo_settings.py --compile > "$RUNNER_TEMP/baseline.json"
       - name: Apply the repo settings baseline
-        # SETTINGS_TOKEN = fine-grained PAT, owner leftbrain847, all repositories, 90-day expiry: Administration
-        # read/write, Pages read/write, Actions read. The input reaches the tool as an env value, never as shell text.
+        # SETTINGS_TOKEN = fine-grained PAT made for this run (see the top): one repo, one day, Administration
+        # read/write and Pages read/write. The input reaches the tool as an env value, never as shell text.
         env:
           SETTINGS_TOKEN: ${{ secrets.SETTINGS_TOKEN }}
           REPO: ${{ inputs.repo }}
-        run: |
-          if [ -n "$REPO" ]; then
-            python -I -S tools/repo_settings.py --baseline "$RUNNER_TEMP/baseline.json" --only "$REPO"
-          else
-            python -I -S tools/repo_settings.py --baseline "$RUNNER_TEMP/baseline.json" --new-days 3
-          fi
+        run: python -I -S tools/repo_settings.py --baseline "$RUNNER_TEMP/baseline.json" --only "$REPO"
