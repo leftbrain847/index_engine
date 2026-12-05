@@ -18,7 +18,7 @@ allowed_hosts:             # external loads that are fine (CDNs an artifact may 
   - de1.api.radio-browser.info     # world_radio's station directory (data only); same hosts as index.yml allow_data_hosts
   - nl1.api.radio-browser.info
   - at1.api.radio-browser.info
-  - api.gdeltproject.org           # world_news's news index (data only); same host as index.yml allow_data_hosts
+  - raw.githubusercontent.com      # world_news's daily headlines JSON (data only); same host as index.yml allow_data_hosts
   - i.ytimg.com                    # Trending Five's YouTube thumbnails (images only)
 
 checks:
