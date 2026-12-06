@@ -162,6 +162,7 @@ def _repo(name, claude):
     r = c.Repo(name, {})
     r.root_commit = name
     r.text = {"CLAUDE.md": claude} if claude is not None else {}
+    r.default_text = dict(r.text)
     return r
 
 
@@ -187,3 +188,22 @@ def test_rules_drift_flags_old_wording_only():
 def test_rules_drift_needs_its_source():
     repos = {"old": _repo("old", SHARED.replace("One purpose each.", "Big is fine."))}
     assert c.rules_drift(repos, RUBRIC) == []
+
+
+def test_rules_block_edges():
+    h = "## Working rules for agents"
+    after = SHARED.replace("## This repo", "Closing paragraph, not a rule.\n\n### Notes\n- not shared\n\n## This repo")
+    assert c.rules_block(after, h) == c.rules_block(SHARED, h)          # trailing text and subsections don't glue on
+    fenced = "```\n## Working rules for agents\n```\n" + SHARED.replace("- **Small PRs.** One purpose each.",
+                                                                    "- **Small PRs.** One purpose each.\n  ```\n# install\n  ```")
+    assert c.rules_block(fenced, h) == c.rules_block(SHARED, h)         # headings and # lines inside fences are skipped
+    assert c.rules_block(SHARED.replace("- **", "+ **"), h) == c.rules_block(SHARED, h)
+
+
+def test_rules_drift_reference_is_the_merged_copy():
+    rub = {**RUBRIC, "settings": {**RUBRIC["settings"],
+           "shared_rules": {"repo": "sprint_template", "path": "CLAUDE.md", "heading": "## Working rules for agents"}}}
+    src = _repo("sprint_template", SHARED)
+    src.text = {"CLAUDE.md": SHARED.replace("One purpose each.", "Unmerged new wording.")}   # an open branch's edit
+    repos = {"sprint_template": src, "same": _repo("same", SHARED)}
+    assert c.rules_drift(repos, rub) == []

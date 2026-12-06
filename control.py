@@ -123,6 +123,7 @@ class Repo:
     secrets_history: list[tuple[str, str]] = field(default_factory=list)
     todos: list[str] = field(default_factory=list)
     skill_hashes: dict[str, str] = field(default_factory=dict)            # path -> sha
+    default_text: dict[str, str] = field(default_factory=dict)  # path -> content on the default branch (reference copies)
 
 
 def collect(bare: Path, meta: dict) -> Repo:
@@ -156,6 +157,8 @@ def collect(bare: Path, meta: dict) -> Repo:
                                            r"\.gitignore|claude\.md|agents\.md)$|^\.github/(workflows/.*|dependabot\.ya?ml)$", p)]
     contents = blobs_batch(bare, [tip_paths[p] for p in key])
     r.text = {p: contents.get(tip_paths[p], "") for p in key}
+    # merged copy, for files other repos are compared against (rules-drift): an unmerged edit must not become the reference
+    r.default_text = {"CLAUDE.md": git(bare, "show", f"{r.default}:CLAUDE.md")}
 
     # scan every text blob in history for secrets; tip blobs also for TODOs
     objs = [l.split(" ", 1) for l in git(bare, "rev-list", "--all", "--objects").splitlines() if " " in l]
@@ -364,22 +367,31 @@ def cross_checks(repos: dict[str, Repo], rubric: dict) -> list[Finding]:
 
 
 def rules_block(text: str, heading: str) -> list[str] | None:
-    """The bullet lines under the first heading starting with `heading` (to the next heading of the same or higher level), whitespace-normalized.
-    None when the heading isn't there. A bullet's wrapped continuation lines join onto it."""
-    lines = text.splitlines()
-    level = len(heading) - len(heading.lstrip("#"))
+    """The bullet items under the first heading starting with `heading`, whitespace-normalized; None when it isn't there.
+    The block ends at the next heading of any level. A bullet's wrapped lines join onto it; a blank line ends it.
+    Lines inside ``` fences are ignored, both when finding the heading and when reading bullets."""
+    lines, fence = [], False
+    for l in text.splitlines():
+        if l.lstrip().startswith("```"):
+            fence = not fence
+            continue
+        if not fence:
+            lines.append(l)
     try:
         start = next(i for i, l in enumerate(lines) if l.strip().startswith(heading.strip()))
     except StopIteration:
         return None
     bullets: list[str] = []
+    open_ = False
     for l in lines[start + 1:]:
-        m = re.match(r"^(#+)\s", l)
-        if m and len(m.group(1)) <= level:
+        if re.match(r"^#+\s", l):
             break
-        if re.match(r"^\s*[-*]\s", l):
+        if re.match(r"^\s*[-*+]\s", l):
             bullets.append(" ".join(l.split()[1:]))
-        elif l.strip() and bullets:
+            open_ = True
+        elif not l.strip():
+            open_ = False
+        elif open_:
             bullets[-1] += " " + " ".join(l.split())
     return bullets
 
@@ -389,8 +401,9 @@ def rules_drift(repos: dict[str, Repo], rubric: dict) -> list[Finding]:
     Extra repo-specific bullets are fine; a repo without the block isn't flagged (no-agent-guide covers no CLAUDE.md)."""
     cfg = rubric["settings"].get("shared_rules") or {}
     src = repos.get(cfg.get("repo", ""))
-    canon = rules_block(src.text.get(cfg.get("path", ""), ""), cfg.get("heading", "")) if src else None
+    canon = rules_block(src.default_text.get(cfg.get("path", ""), ""), cfg.get("heading", "")) if src else None
     if not canon:
+        print("rules-drift: reference copy not found; check skipped (rubric settings.shared_rules)", file=sys.stderr)
         return []
     out = []
     for r in repos.values():
