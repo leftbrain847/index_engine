@@ -13,6 +13,7 @@ settings:
   severity_weight: {critical: 40, high: 15, medium: 6, low: 2}
   grades: {A: 90, B: 75, C: 55, D: 35}                       # score floors; below D = F
   stale_branch_days: 14
+  shared_rules: {repo: sprint_template, path: CLAUDE.md, heading: "## Working rules for agents"}   # the canonical copy rules-drift compares against
   sprint: {start: 2026-11-01, end: 2026-11-30}
   tabs: [now, queue, lost-work, health, sprint, toolbox, cleanup, portfolio, guide]   # reorder or drop tabs here
   sla_days: {critical: 2, high: 7, medium: 30, low: 90}   # fix-within targets; age counts from first_seen
@@ -182,6 +183,13 @@ checks:
     why: Copies of shared machinery go stale; your rule is skills are referenced, not copied.
     prompt: |
       {repo} contains a copy of a skill that also lives in {detail} ({paths}). Replace the copy with a reference to the canonical skill (pinned version), and open a PR.
+  rules-drift:                   # source and heading: settings.shared_rules
+    category: reuse
+    severity: low
+    title: Shared agent rules out of date
+    why: Every session follows its repo's CLAUDE.md. A stale copy of the shared rules means agents work to old rules (who merges, what counts as high risk).
+    prompt: |
+      In {repo}, the "Working rules for agents" block in CLAUDE.md differs from the shared copy in sprint_template's CLAUDE.md: {detail}. Replace this repo's block with the shared one word for word, keep every repo-specific section as it is, and open a PR.
   public-no-license:
     category: reuse
     severity: low

@@ -359,6 +359,51 @@ def cross_checks(repos: dict[str, Repo], rubric: dict) -> list[Finding]:
         if len(copies) > 1:
             for name, path in copies[1:]:
                 out.append(make(rubric, name, "copied-skill", "", copies[0][0], [path]))
+    out += rules_drift(repos, rubric)
+    return [f for f in out if f]
+
+
+def rules_block(text: str, heading: str) -> list[str] | None:
+    """The bullet lines under the first heading starting with `heading` (to the next heading of the same or higher level), whitespace-normalized.
+    None when the heading isn't there. A bullet's wrapped continuation lines join onto it."""
+    lines = text.splitlines()
+    level = len(heading) - len(heading.lstrip("#"))
+    try:
+        start = next(i for i, l in enumerate(lines) if l.strip().startswith(heading.strip()))
+    except StopIteration:
+        return None
+    bullets: list[str] = []
+    for l in lines[start + 1:]:
+        m = re.match(r"^(#+)\s", l)
+        if m and len(m.group(1)) <= level:
+            break
+        if re.match(r"^\s*[-*]\s", l):
+            bullets.append(" ".join(l.split()[1:]))
+        elif l.strip() and bullets:
+            bullets[-1] += " " + " ".join(l.split())
+    return bullets
+
+
+def rules_drift(repos: dict[str, Repo], rubric: dict) -> list[Finding]:
+    """Repos whose copy of the shared agent rules is missing a rule or has an old wording of one.
+    Extra repo-specific bullets are fine; a repo without the block isn't flagged (no-agent-guide covers no CLAUDE.md)."""
+    cfg = rubric["settings"].get("shared_rules") or {}
+    src = repos.get(cfg.get("repo", ""))
+    canon = rules_block(src.text.get(cfg.get("path", ""), ""), cfg.get("heading", "")) if src else None
+    if not canon:
+        return []
+    out = []
+    for r in repos.values():
+        if r.empty or r.name == src.name:
+            continue
+        mine = rules_block(r.text.get(cfg["path"], ""), cfg["heading"])
+        if mine is None:
+            continue
+        missing = [b for b in canon if b not in mine]
+        if missing:
+            heads = [re.sub(r"\*\*(.+?)\*\*.*", r"\1", b)[:60] for b in missing]
+            out.append(make(rubric, r.name, "rules-drift", "", f"{len(missing)} of {len(canon)} rules differ ({'; '.join(heads)})",
+                            [cfg["path"]]))
     return [f for f in out if f]
 
 

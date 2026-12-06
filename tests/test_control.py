@@ -143,3 +143,47 @@ def test_a_retired_finding_reopens_when_it_fires_again(tmp_path, monkeypatch):
     assert c.save_tasks(tasks, [f], None, retired={"old"})["ccc333"]["status"] == "open"
     # a security finding that stops firing in a retired repo was fixed, so it gets credit
     assert c.save_tasks(tasks, [], None, retired={"old"})["ccc333"]["status"] == "resolved"
+
+
+SHARED = """# x
+
+## Working rules for agents (shared across J's repos)
+
+- **PRs, never pushes to `main`.** Claude merges it once CI is green
+  and, for high-risk PRs, an independent review has passed.
+- **Small PRs.** One purpose each.
+
+## This repo
+- local rule
+"""
+
+
+def _repo(name, claude):
+    r = c.Repo(name, {})
+    r.root_commit = name
+    r.text = {"CLAUDE.md": claude} if claude is not None else {}
+    return r
+
+
+def test_rules_block_reads_bullets_and_wrapped_lines():
+    b = c.rules_block(SHARED, "## Working rules for agents (shared across J's repos)")
+    assert b == ["**PRs, never pushes to `main`.** Claude merges it once CI is green and, for high-risk PRs, an independent review has passed.",
+                 "**Small PRs.** One purpose each."]
+    assert c.rules_block("# nothing here", "## Working rules for agents") is None
+
+
+def test_rules_drift_flags_old_wording_only():
+    rub = {**RUBRIC, "settings": {**RUBRIC["settings"],
+           "shared_rules": {"repo": "sprint_template", "path": "CLAUDE.md", "heading": "## Working rules for agents (shared across J's repos)"}}}
+    old = SHARED.replace("Claude merges it once CI is green\n  and, for high-risk PRs, an independent review has passed.", "J reviews and merges.")
+    extra = SHARED.replace("- **Small PRs.** One purpose each.", "- **Small PRs.** One purpose each.\n- **Repo-only.** Extra rule.")
+    repos = {n: _repo(n, t) for n, t in [("sprint_template", SHARED), ("same", SHARED), ("old", old), ("extra", extra),
+                                          ("none", "# no shared block"), ("missing", None)]}
+    found = c.rules_drift(repos, rub)
+    assert [(f.repo, f.check) for f in found] == [("old", "rules-drift")]
+    assert "1 of 2 rules differ (PRs, never pushes to `main`.)" in found[0].detail
+
+
+def test_rules_drift_needs_its_source():
+    repos = {"old": _repo("old", SHARED.replace("One purpose each.", "Big is fine."))}
+    assert c.rules_drift(repos, RUBRIC) == []
