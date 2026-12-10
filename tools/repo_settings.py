@@ -98,7 +98,17 @@ def load(path: Path = ROOT / "repo_settings.yml") -> dict:
     import yaml
     cfg = yaml.safe_load(path.read_text())
     cfg["apply_since"] = str(cfg["apply_since"])
+    check_overrides(cfg)
     return cfg
+
+
+def check_overrides(cfg: dict) -> None:
+    """Per-repo log retention must be whole days GitHub accepts (1-90), and index_engine (public logs) never gets one."""
+    for name, days in (cfg.get("log_retention_overrides") or {}).items():
+        if name.lower() == "index_engine":
+            raise ValueError("log_retention_overrides must not list index_engine (its logs are public)")
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 90:
+            raise ValueError(f"log_retention_overrides[{name!r}] must be a whole number of days from 1 to 90")
 
 
 def list_repos(api: Api) -> list[dict]:
@@ -153,8 +163,8 @@ def check_repo(api: Api, repo: dict, cfg: dict) -> Result:
     except HttpError as e:
         res.failed.append(f"actions: read {e}")
     setting("workflow permissions", f"{base}/actions/permissions/workflow", cfg["workflow"])
-    setting("log retention", f"{base}/actions/permissions/artifact-and-log-retention",
-            {"days": cfg["log_retention_days"]})
+    days = (cfg.get("log_retention_overrides") or {}).get(repo["name"], cfg["log_retention_days"])
+    setting("log retention", f"{base}/actions/permissions/artifact-and-log-retention", {"days": days})
     if not private:
         setting("fork PR approval", f"{base}/actions/permissions/fork-pr-contributor-approval",
                 {"approval_policy": cfg["fork_pr_approval"]})
