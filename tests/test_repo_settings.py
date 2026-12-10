@@ -293,6 +293,21 @@ def test_log_retention_override_by_repo_name():
     assert "log retention" in r.changed        # without the override the baseline's 1 day applies
 
 
+def test_log_retention_override_sends_its_days():
+    fake, sent = Fake([repo("long")]), []
+    api = rs.Api("t", send=lambda m, p, b: (sent.append((m, p, b)), fake(m, p, b))[1])
+    rs.run(api, {**CFG, "mode": "apply", "apply_since": str(CFG["apply_since"]), "log_retention_overrides": {"long": 14}})
+    (body,) = [b for m, p, b in sent if m == "PUT" and p.endswith("/artifact-and-log-retention")]
+    assert body == {"days": 14}
+
+
+@pytest.mark.parametrize("bad", [{"index_engine": 14}, {"Index_Engine": 14}, {"x": True}, {"x": "14"},
+                                 {"x": 14.5}, {"x": 0}, {"x": 91}])
+def test_bad_log_retention_overrides_are_refused(bad):
+    with pytest.raises(ValueError):
+        rs.check_overrides({"log_retention_overrides": bad})
+
+
 def test_index_engine_is_never_given_longer_logs():
     import yaml as _y
     cfg = _y.safe_load(open(Path(__file__).resolve().parents[1] / "repo_settings.yml"))
