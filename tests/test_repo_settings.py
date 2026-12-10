@@ -281,3 +281,20 @@ def test_only_rejects_anything_but_a_plain_name(monkeypatch, capsys):
     assert rs.main(["--only", "a/../b"]) == 2
     assert rs.main(["--only", "a\n"]) == 2
     assert rs.main(["--new-days", "99"]) == 2
+
+
+def test_log_retention_override_by_repo_name():
+    keep14 = {"long/actions/permissions/artifact-and-log-retention": {"days": 14}}
+    fake = Fake([repo("long")], reads=keep14)
+    (r,) = run(fake, mode="apply", log_retention_overrides={"long": 14})
+    assert "log retention" not in r.changed    # already 14, which is what the override asks for
+    fake = Fake([repo("long")], reads=keep14)
+    (r,) = run(fake, mode="apply")
+    assert "log retention" in r.changed        # without the override the baseline's 1 day applies
+
+
+def test_index_engine_is_never_given_longer_logs():
+    import yaml as _y
+    cfg = _y.safe_load(open(Path(__file__).resolve().parents[1] / "repo_settings.yml"))
+    assert "index_engine" not in (cfg.get("log_retention_overrides") or {})
+    assert all(1 <= d <= 90 for d in (cfg.get("log_retention_overrides") or {}).values())

@@ -153,8 +153,8 @@ def check_repo(api: Api, repo: dict, cfg: dict) -> Result:
     except HttpError as e:
         res.failed.append(f"actions: read {e}")
     setting("workflow permissions", f"{base}/actions/permissions/workflow", cfg["workflow"])
-    setting("log retention", f"{base}/actions/permissions/artifact-and-log-retention",
-            {"days": cfg["log_retention_days"]})
+    days = (cfg.get("log_retention_overrides") or {}).get(repo["name"], cfg["log_retention_days"])
+    setting("log retention", f"{base}/actions/permissions/artifact-and-log-retention", {"days": days})
     if not private:
         setting("fork PR approval", f"{base}/actions/permissions/fork-pr-contributor-approval",
                 {"approval_policy": cfg["fork_pr_approval"]})

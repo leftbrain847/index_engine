@@ -29,6 +29,9 @@ workflow:                    # PUT /repos/{repo}/actions/permissions/workflow
   can_approve_pull_request_reviews: false
 fork_pr_approval: all_external_contributors   # PUT .../actions/permissions/fork-pr-contributor-approval (public repos)
 log_retention_days: 1        # PUT .../actions/permissions/artifact-and-log-retention
+log_retention_overrides:     # repos that keep CI history longer, by name (public repos: at most 90). Never index_engine:
+  3D_engine: 14              # its public logs must not outlive a day. J, 2026-12-10: to see CI waste over two weeks.
+  football_game: 14
 
 security:                    # public repos: all four; private repos on the free plan: Dependabot only
   dependabot_alerts: true
