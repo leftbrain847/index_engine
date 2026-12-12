@@ -20,6 +20,12 @@ CI runs this on every PR and after each merge to `main`.
 python tools/fixture_scan.py /tmp/scan && tools/dry_run.sh /tmp/scan
 ```
 
+## Did today's sprint day land?
+```
+python tools/check_day.py OWNER/REPO --project "Project" --public
+```
+Runs the refresh's own discovery on a fresh clone of the repo's default branch. `OK` (exit 0) means tonight's refresh will find the day; `NOT FOUND` means the snapshot is still only in a PR or branch, and it prints the time left before the day locks at midnight ET. Run it after merging a sprint day's PR, before calling the day done.
+
 ## Nightly refresh
 Added in a follow-up PR: a scheduled workflow that checks out `index`, runs the engine, commits the results back to `index`, and publishes the homepage.
 
