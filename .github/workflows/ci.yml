@@ -19,5 +19,8 @@ jobs:
         with:
           persist-credentials: false
       - run: pip install -q -r requirements-ci.txt
-      - run: python -m playwright install --with-deps chromium
+      - run: |
+          # The runner's Microsoft apt source can fail `apt-get update` (403, "no longer signed"); Chromium's deps come from Ubuntu's own repos.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
+          python -m playwright install --with-deps chromium
       - run: pytest -q
