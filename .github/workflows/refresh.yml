@@ -76,6 +76,8 @@ jobs:
           persist-credentials: false   # the write token is never left on disk for the engine to find
       - name: Install tools
         run: |
+          # The runner's Microsoft apt source returned 403 / "no longer signed" and failed `apt-get update`; Chromium's deps come from Ubuntu's own repos.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
           pip install -q -r requirements-ci.txt
           python -m playwright install --with-deps chromium > /dev/null
       - name: Bring in the private data
