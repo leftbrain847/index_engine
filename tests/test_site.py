@@ -186,6 +186,21 @@ def test_url_entries_take_their_picture_from_the_preview_file(tmp_path, monkeypa
     assert bs.picture_url({"key": "c", "url": "https://x/", "repo": "leaky", "preview": "page.html"}, tmp_path) is None
 
 
+def test_a_sprint_tile_is_pictured_from_its_repos_demo_page(tmp_path, monkeypatch):
+    """A heavy 3D page's picture was its loading screen: demo/tile.html on merged main stands in, else the page itself."""
+    import build_showcase as bs
+    files = {("game", "demo/tile.html"): "<html><body>gameplay</body></html>",
+             ("leaky", "demo/tile.html"): "<html>" + "AKIA" + "Q" * 16 + "</html>"}
+    asked = []
+    monkeypatch.setattr(bs, "read_file", lambda scan, repo, path, rev=None, any_branch=True: asked.append(any_branch) or files.get((repo, path)))
+    shot = bs.demo_page({"key": "game", "clip_repo": "game"}, tmp_path)
+    assert shot.startswith("file://") and Path(shot[7:]).read_text() == files[("game", "demo/tile.html")]
+    assert tmp_path not in Path(shot[7:]).parents and not any(asked)              # never in the output; merged work only
+    assert bs.demo_page({"key": "p", "clip_repo": "plain"}, tmp_path) is None     # no demo page: the page itself
+    assert bs.demo_page({"key": "l", "clip_repo": "leaky"}, tmp_path) is None     # a leak is never pictured
+    assert bs.demo_page({"key": "n"}, tmp_path) is None
+
+
 def test_sprint_tiles_can_share_one_section_and_take_display_names():
     from build_showcase import sprint_builds
     rows = [{"project": "Sound Jam Band", "date": "2026-11-03", "href": "a.html", "repo": "jam_demo"},
