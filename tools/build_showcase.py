@@ -50,7 +50,8 @@ config.showcase.clips {key: script} overrides any tile's script (then the entry'
 its script changes, when the page changed (a remote url page only counts as changed when its script does), or when the entry says `rerecord: true`; otherwise last night's copy is reused from the
 live site (vid/manifest.json, trusted only in its exact expected shape). Sprint tiles read their repo's demo/clip.json.
 A sprint repo whose page is too slow to photograph (heavy 3D) can commit demo/tile.html, one self-contained page showing
-recorded gameplay: its tile's picture and clip are taken from it instead. It is never published, and the tile still opens the real page.
+recorded gameplay: its tile's picture and clip are taken from it instead. It needs the
+sprint-public tag, since its picture goes public. The page itself is never published, and the tile still opens the real page.
 
     python tools/build_showcase.py SCAN_DIR OUT_DIR [SPRINT_SITE_DIR]
 """
@@ -76,6 +77,7 @@ import yaml
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 from control import SECRET_PATTERNS  # noqa: E402
+from sprint import PUBLIC_TAG  # noqa: E402
 from uat import as_artifact_host, read_file  # noqa: E402
 from vendor import Vendor  # noqa: E402
 from site_pages import BASE_CSS, CASE, COLLECTIONS, DAILY, NAV, case_href, collections_plan, daily_items, render_case, render_collections, render_daily, tabs  # noqa: E402,F401  (NAV, tabs: one look for every page)
@@ -827,10 +829,11 @@ def picture_url(e: dict, scan: Path) -> str | None:
 def demo_page(e: dict, scan: Path | None) -> str | None:
     """A sprint tile's stand-in for its picture and clip: DEMO_PAGE on its repo's default branch, copied to a temp file
     and never published. For pages too slow to photograph (heavy 3D shows its loading screen). None = use the page
-    itself: no such file, or one that fails the secret scan."""
+    itself: no such file, no sprint-public tag (its picture goes public, so it opts in like any sprint page), or one
+    that fails the secret scan. One per repo, like demo/clip.json."""
     repo = e.get("clip_repo")
     text = read_file(scan, repo, DEMO_PAGE, None, any_branch=False) if scan and repo else None
-    if not text or secrets_in(text):
+    if not text or not PUBLIC_TAG.search(re.sub(r"<!--.*?-->", "", text, flags=re.S)) or secrets_in(text):
         return None
     tmp = Path(tempfile.mkdtemp()) / f"{e['key']}.html"
     tmp.write_text(text)
@@ -978,7 +981,7 @@ def main(argv: list[str]) -> int:
     for t in tiles:
         local = sprint_dir / t["sprint_href"] if not t["sprint_href"].startswith("https://") else None
         sprint_targets[t["key"]] = demo_page(t, scan) or (local.resolve().as_uri() if local and local.exists() else t["href"])
-    if sprint_targets:   # pictures only: these pages were already checked and published by the sprint site
+    if sprint_targets:   # pictures only: pages the sprint site already published, or a repo's own demo page
         more, _ = capture(sprint_targets, out, {}, lay["thumb_ratio"])
         shots.update(more)
     final += tiles
