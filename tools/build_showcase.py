@@ -377,15 +377,16 @@ Every tile opens its build's page: open it there, or its daily build. Pages are 
       }};
       b.onclick = async () => {{
         b.disabled = true; gst.textContent = "Saving " + g.title + "…";
-        register();
         const name = OFF.game_prefix + g.key + "-" + Date.now();
         try {{
+          await navigator.serviceWorker.register(OFF.sw);   // a saved copy can't open without the worker, so a failure here is a failed save
+          await navigator.serviceWorker.ready;
           const now = (await games()).find(x => x.key === g.key);
           if (!now) throw new Error("not offered any more");
           const c = await caches.open(name);
           for (const f of now.files) await c.add(new Request(f, {{ cache: "reload" }}));
           await c.put(OFF.game_meta, new Response(JSON.stringify({{ saved: Date.now(), version: now.version }}), {{ headers: {{ "content-type": "application/json" }} }}));
-          for (const k of await gcaches(g)) if (k !== name) await caches.delete(k);
+          for (const k of await gcaches(g)) if (k < name) await caches.delete(k);
           if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {{}});
           await paint(now);
           gst.textContent = g.title + " is ready offline.";
@@ -497,16 +498,26 @@ OFFLINE = {
     "game_prefix": "agentic-builds-game-",   # one cache per saved game; must not start with cache_prefix, whose caches the big button replaces
     "game_meta": "offline-game-meta.json",   # cache-only record, like meta
 }
-LOADS_LOCAL = re.compile(r"""<(?:script|link|img|audio|video|source|iframe)\b[^>]*?\s(?:src|href)\s*=\s*["']?(?!data:|blob:|#|https?:|//|\$\{)[^"'\s>]""", re.I)
+LOADS_LOCAL = re.compile(r"""<(?:script|link|img|audio|video|source|iframe)\b[^>]{0,2000}?\s(?:src|href)\s*=\s*["']?(?!data:|blob:|#|https?:|//|\$\{)[^"'\s>]""", re.I)
 
 
 def offline_games(keys, entries: list[dict], sprint_dir: Path | None, base: str) -> list[dict]:
     """The builds that get a "Save offline" button: {key, title, url, day, version}. Only pages the sprint site already
-    published, on this origin, that are one self-contained file: a page that loads files beside it would open broken."""
-    by, out = {e["key"]: e for e in entries}, []
-    for k in dict.fromkeys(keys or ()):
+    published, on this origin, whose tags load no files beside them (those would open broken). A build whose current
+    version lives on its own site offers its day build instead, and the button says which one."""
+    if not isinstance(keys, (list, tuple)):
+        print("::warning::showcase: offline_games must be a list of tile keys; no buttons")
+        return []
+    by, out, root = {e["key"]: e for e in entries}, [], base.rstrip("/") + "/"
+    path = lambda href: urllib.parse.urlsplit(href).path
+    page = lambda href: sprint_dir / href[len(root):] if sprint_dir and href and href.startswith(root) else None
+    for k in dict.fromkeys(str(k) for k in keys):
         e = by.get(k) or {}
-        f = sprint_dir / e["sprint_href"] if sprint_dir and e.get("sprint_href") and not e["sprint_href"].startswith("https://") else None
+        day = e.get("day") or {}
+        href, title = e.get("href"), e.get("title", k)
+        if not page(href) and page(day.get("href")):
+            href, title = day["href"], f"{title} ({date.fromisoformat(str(day['date'])).strftime('%b %-d')} build)"
+        f = page(href)
         if not f or not f.is_file():
             print(f"::warning::showcase: offline game {k!r} has no page on the sprint site; no button")
             continue
@@ -514,9 +525,7 @@ def offline_games(keys, entries: list[dict], sprint_dir: Path | None, base: str)
         if LOADS_LOCAL.search(data.decode("utf-8", "replace")):
             print(f"::warning::showcase: offline game {k!r} loads other files; no button")
             continue
-        path = lambda href: urllib.parse.urlsplit(href).path
-        day = (e.get("day") or {}).get("href") or ""
-        out.append({"key": k, "title": e["title"], "url": path(e["href"]), "day": path(day) if day.startswith(base) else "",
+        out.append({"key": k, "title": title, "url": path(href), "day": path(day["href"]) if page(day.get("href")) else "",
                     "version": hashlib.sha256(data).hexdigest()[:16]})
     return out
 

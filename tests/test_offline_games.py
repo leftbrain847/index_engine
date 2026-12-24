@@ -32,6 +32,27 @@ def test_only_published_self_contained_builds_get_a_button(tmp_path, capsys):
     assert bs.offline_games(["a"], es, None, BASE) == []
 
 
+def test_the_tiles_the_refresh_builds_get_their_buttons(tmp_path):
+    """Through sprint_builds and attach_days, the way main() does it: a -latest page, a day build, a site of its own."""
+    rows = [{"project": "Aa", "repo": "aa", "date": "2026-12-02", "href": "aa-latest.html", "day_href": "aa.html", "current": True},
+            {"project": "Bb", "repo": "bb", "date": "2026-12-23", "href": "bb.html", "day_href": "bb.html", "current": False},
+            {"project": "Cc", "repo": "cc", "date": "2026-12-20", "href": "https://me.github.io/cc/", "day_href": "cc.html", "current": True}]
+    for f in ("aa-latest", "aa", "bb", "cc"):
+        (tmp_path / f"{f}.html").write_text(f)
+    tiles, _ = bs.sprint_builds(rows, [], [], {}, "me", BASE)
+    bs.attach_days(tiles, bs.day_links(rows, BASE))
+    for base in (BASE, BASE.rstrip("/")):
+        got = bs.offline_games(("aa", "bb", "cc"), tiles, tmp_path, base)
+        assert [(g["title"], g["url"]) for g in got] == [("Aa", "/sprint/aa-latest.html"), ("Bb", "/sprint/bb.html"),
+                                                         ("Cc (Dec 20 build)", "/sprint/cc.html")]
+
+
+@pytest.mark.parametrize("bad", [5, True, None, "a", {"a": 1}, [{"a": 1}, ["a"], None]])
+def test_a_bad_setting_means_no_buttons_not_a_failed_refresh(bad, tmp_path):
+    (tmp_path / "a.html").write_text("a")
+    assert bs.offline_games(bad, [entry("a", "a.html")], tmp_path, BASE) == []
+
+
 def test_worker_answers_for_listed_games_only_and_the_caches_stay_apart():
     sw = bs.service_worker(["./"], [{"files": ["/sprint/a-latest.html", "./", "builds/a/"], "day": "/sprint/a.html"},
                                      {"files": ["/sprint/b.html"], "day": ""}])
