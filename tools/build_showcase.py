@@ -49,6 +49,8 @@ Add ?uat to the page address to outline the autoplay zone and the playing tile. 
 config.showcase.clips {key: script} overrides any tile's script (then the entry's `clip:`, the repo file, the default); steps before `start` set the scene and aren't shown. A clip is re-recorded only when
 its script changes, when the page changed (a remote url page only counts as changed when its script does), or when the entry says `rerecord: true`; otherwise last night's copy is reused from the
 live site (vid/manifest.json, trusted only in its exact expected shape). Sprint tiles read their repo's demo/clip.json.
+Offline: one button saves the pages this site hosts; config.showcase.offline_games [tile keys] (default OFFLINE["games"]) gives
+single sprint games a "Save offline" button of their own, for self-contained pages only.
 A sprint repo whose page is too slow to photograph (heavy 3D) can commit demo/tile.html, one self-contained page showing
 recorded gameplay: its tile's picture and clip are taken from it instead. It needs the
 sprint-public tag, since its picture goes public. The page itself is never published, and the tile still opens the real page.
@@ -263,6 +265,7 @@ PAGE = """<!doctype html>
 h2 {{ font-size:20px; color:var(--fg); margin:22px 0 10px; font-weight:650; letter-spacing:-.01em; display:flex; justify-content:space-between; align-items:baseline; }}
 h2 small {{ font-size:13px; font-weight:400; color:var(--muted); }}
 .offline {{ font-size:13px; color:var(--muted); margin:0 0 12px; }} .offline button {{ font:inherit; font-size:13px; min-height:32px; padding:0 12px; border-radius:999px; border:1px solid var(--line); background:none; color:var(--fg); cursor:pointer; }}
+#offline-games-b {{ display:flex; flex-wrap:wrap; gap:8px; margin:6px 0; }} #offline-games-b button {{ min-height:44px; }}
 #uat-zone {{ position:fixed; left:0; right:0; border:2px dashed #f43f5e; pointer-events:none; z-index:3; }}
 .tile.uat-on .thumb {{ outline:3px solid #f43f5e; outline-offset:2px; }}
 .row {{ display:flex; gap:12px; overflow-x:auto; scroll-snap-type:x mandatory; scroll-padding-inline:16px; margin:0 -16px; padding:0 16px 4px; scrollbar-width:none; }}
@@ -290,6 +293,7 @@ h2 small {{ font-size:13px; font-weight:400; color:var(--muted); }}
 <div class="grid" id="results" hidden>{grid}</div>
 <p class="empty" id="none" hidden>No builds match.</p>
 <footer><p class="offline" id="offline-row" hidden><button id="offline" type="button">Download offline copy</button> <span id="offline-s"></span></p>
+<p class="offline" id="offline-games" hidden>Play without a connection: <span id="offline-games-b"></span> <span id="offline-games-s" role="status"></span></p>
 Every tile opens its build's page: open it there, or its daily build. Pages are frozen copies, checked before they go up.</footer>
 </main>
 <script>
@@ -351,6 +355,56 @@ Every tile opens its build's page: open it there, or its daily build. Pages are 
         st.textContent = "Couldn't save. Your previous copy (if any) is unchanged.";
       }} finally {{ btn.disabled = false; }}
     }};
+    // Single games: each button saves one sprint-site game, its page here and this homepage in a cache of its own, so
+    // it opens offline without the big download above. Same rule: the old copy goes only once the new one is complete.
+    const gst = $("offline-games-s"), gcaches = async g => (await caches.keys()).filter(k => k.startsWith(OFF.game_prefix + g.key + "-"));
+    const gmeta = async g => {{
+      for (const k of await gcaches(g)) {{ const r = await (await caches.open(k)).match(OFF.game_meta); if (r) return r.json(); }}
+      return null;
+    }};
+    const games = async () => (await (await fetch(OFF.manifest, {{ cache: "no-store" }})).json()).games || [];
+    $("offline-games").hidden = !OFF.games.length;
+    const gshow = OFF.games.map(g => {{
+      const b = document.createElement("button"); b.type = "button"; b.dataset.game = g.key;
+      $("offline-games-b").append(b);
+      let live = null;   // the site's current version, once known: a slower first paint must not hide an update
+      const paint = async now => {{
+        live = now || live;
+        const m = await gmeta(g).catch(() => null);
+        if (m) register();
+        b.textContent = !m ? "Save " + g.title + " offline" : live && live.version !== m.version ? "Update " + g.title : g.title + " saved " +
+          new Date(m.saved).toLocaleDateString(undefined, {{ month: "short", day: "numeric" }});
+      }};
+      b.onclick = async () => {{
+        b.disabled = true; gst.textContent = "Saving " + g.title + "…";
+        const name = OFF.game_prefix + g.key + "-" + Date.now();
+        try {{
+          // a saved copy can't open without today's worker, so a failure here is a failed save
+          const reg = await navigator.serviceWorker.register(OFF.sw);
+          if (reg.active) await reg.update();
+          const w = reg.installing || reg.waiting;
+          if (w) await new Promise((ok, no) => w.addEventListener("statechange", () => {{
+            if (w.state === "activated") ok(); else if (w.state === "redundant") no(new Error("worker didn't start"));
+          }}));
+          await navigator.serviceWorker.ready;
+          const now = (await games()).find(x => x.key === g.key);
+          if (!now) throw new Error("not offered any more");
+          const c = await caches.open(name);
+          for (const f of now.files) await c.add(new Request(f, {{ cache: "reload" }}));
+          await c.put(OFF.game_meta, new Response(JSON.stringify({{ saved: Date.now(), version: now.version }}), {{ headers: {{ "content-type": "application/json" }} }}));
+          for (const k of await gcaches(g)) if (k < name) await caches.delete(k);
+          if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {{}});
+          await paint(now);
+          gst.textContent = g.title + " is ready offline.";
+        }} catch (e) {{
+          await caches.delete(name);
+          gst.textContent = "Couldn't save " + g.title + ". Your previous copy (if any) is unchanged.";
+        }} finally {{ b.disabled = false; }}
+      }};
+      paint();
+      return now => paint(now.find(x => x.key === g.key));
+    }});
+    if (gshow.length) games().then(now => gshow.forEach(f => f(now))).catch(() => {{}});
   }}
   $("surprise").onclick = () => {{
     const pool = orig.filter(t => !t.hidden);
@@ -446,7 +500,46 @@ OFFLINE = {
     "skip_ext": ASSETS["media"] + (".onnx", ".wasm", ".voice"),   # copied media and models (assets:) stay online only; the offline copy stays small
     "enabled": True,               # kill switch: False ships a sw.js that removes itself and every saved copy
     "network_timeout_ms": 4000,    # on a weak connection, use the saved copy after this long
+    "games": ("football_game", "undercover", "castle_wars"),   # sprint builds with their own "Save offline" button (tile keys); config.showcase.offline_games overrides
+    "game_prefix": "agentic-builds-game-",   # one cache per saved game; must not start with cache_prefix, whose caches the big button replaces
+    "game_meta": "offline-game-meta.json",   # cache-only record, like meta
 }
+LOADS_LOCAL = re.compile(r"""<(?:script|link|img|audio|video|source|iframe)\b[^>]{0,2000}?\s(?:src|href)\s*=\s*["']?(?!data:|blob:|#|\$\{)[^"'\s>]""", re.I)
+
+
+def offline_games(keys, entries: list[dict], sprint_dir: Path | None, base: str) -> list[dict]:
+    """The builds that get a "Save offline" button: {key, title, url, day, version}. Only pages the sprint site already
+    published, on this origin, whose tags load no other files, here or elsewhere (those would open broken). A build whose current
+    version lives on its own site offers its day build instead, and the button says which one."""
+    if not isinstance(keys, (list, tuple)):
+        print("::warning::showcase: offline_games must be a list of tile keys; no buttons")
+        return []
+    by, out, root = {e["key"]: e for e in entries}, [], base.rstrip("/") + "/"
+    path = lambda href: urllib.parse.urlsplit(href).path
+    page = lambda href: sprint_dir / href[len(root):] if sprint_dir and href and href.startswith(root) else None
+    for k in dict.fromkeys(str(k) for k in keys):
+        e = by.get(k) or {}
+        day = e.get("day") or {}
+        href, title = e.get("href"), e.get("title", k)
+        if not page(href) and page(day.get("href")):
+            href, title = day["href"], f"{title} ({date.fromisoformat(str(day['date'])).strftime('%b %-d')} build)"
+        f = page(href)
+        if not f or not f.is_file():
+            print(f"::warning::showcase: offline game {k!r} has no page on the sprint site; no button")
+            continue
+        data = f.read_bytes()
+        if LOADS_LOCAL.search(data.decode("utf-8", "replace")):
+            print(f"::warning::showcase: offline game {k!r} loads other files; no button")
+            continue
+        out.append({"key": k, "title": title, "url": path(href), "day": path(day["href"]) if page(day.get("href")) else "",
+                    "version": hashlib.sha256(data).hexdigest()[:16]})
+    return out
+
+
+def game_files(g: dict, out: Path) -> list[str]:
+    """What one game's button saves: the game, the homepage and the build's own page (the way to it), and its picture."""
+    pics = [f"img/{g['key']}{s}.png" for s in ("", ".dark")]
+    return [g["url"], "./", f"{CASE['path']}/{g['key']}/"] + [p for p in pics if (out / p).is_file()]
 
 
 def offline_files(out: Path) -> list[str]:
@@ -480,25 +573,29 @@ def offline_manifest(out: Path) -> dict:
     return {"version": h.hexdigest()[:16], "files": files}
 
 
-def service_worker(files: list[str]) -> str:
-    """Network first, saved copy when offline or slow, and only for the files the offline copy holds (so the sprint
-    site and other project sites on this origin are never touched). With OFFLINE["enabled"] off it removes itself."""
-    prefix = json.dumps(OFFLINE["cache_prefix"])
+def service_worker(files: list[str], games: list[dict] | None = None) -> str:
+    """Network first, saved copy when offline or slow, and only for the files the offline copy holds and the
+    games with their own button (so the rest of the sprint site and other project sites on this origin are never
+    touched). A game answers at its current and its day-build address: the current one may move after it was saved. With OFFLINE["enabled"] off it removes itself."""
+    prefixes = json.dumps([OFFLINE["cache_prefix"], OFFLINE["game_prefix"]])   # the full copy first
     if not OFFLINE["enabled"]:
         return f"""// Generated by index/tools/build_showcase.py. Offline copy switched off: remove saved copies and this worker.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil((async () => {{
-  for (const k of await caches.keys()) if (k.startsWith({prefix})) await caches.delete(k);
+  for (const k of await caches.keys()) if ({prefixes}.some((p) => k.startsWith(p))) await caches.delete(k);
   await self.registration.unregister();
 }})()));
 """
-    paths = sorted({"/" + ("" if f == "./" else f) for f in files} | {"/index.html"})
+    games = games or []
+    root = lambda f: f if f.startswith("/") else "/" + ("" if f == "./" else f)
+    paths = sorted({root(f) for fs in [files, *(g["files"] for g in games)] for f in fs} | {"/index.html"} | {g["day"] for g in games if g["day"]})
     return f"""// Generated by index/tools/build_showcase.py. Serves the saved offline copy when the network is gone or slow.
-const PATHS = new Set({json.dumps(paths)}), PREFIX = {prefix}, TIMEOUT_MS = {int(OFFLINE["network_timeout_ms"])};
+const PATHS = new Set({json.dumps(paths)}), PREFIXES = {prefixes}, TIMEOUT_MS = {int(OFFLINE["network_timeout_ms"])};
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 async function saved(key) {{
-  for (const k of await caches.keys()) if (k.startsWith(PREFIX)) {{
+  const all = await caches.keys();
+  for (const p of PREFIXES) for (const k of all) if (k.startsWith(p)) {{
     const m = await (await caches.open(k)).match(key, {{ ignoreSearch: true }});
     if (m) return m;
   }}
@@ -506,6 +603,7 @@ async function saved(key) {{
 }}
 self.addEventListener("fetch", (e) => {{
   const r = e.request, u = new URL(r.url);
+  if (r.cache === "reload" && r.mode !== "navigate") return;   // a save button fetching a new copy: never hand it the old one
   if (r.method !== "GET" || u.origin !== location.origin || !PATHS.has(u.pathname)) return;
   const key = u.pathname === "/index.html" ? "/" : u.pathname;
   e.respondWith((async () => {{
@@ -610,7 +708,8 @@ def shelf_order(entries: list[dict], cfg: dict) -> list[tuple[str, str, list[dic
 
 
 def render(entries: list[dict], shots: dict, cfg: dict, updated: str, featured: list[dict] | None = None,
-           latest: list[dict] | None = None, pages: list[str] | None = None) -> str:
+           latest: list[dict] | None = None, pages: list[str] | None = None,
+           games: list[dict] | None = None) -> str:
     lay = layout(cfg)
     starts = [str((e.get("date") if e.get("day_key") else (e.get("day") or {}).get("date")) or "") for e in entries]
     sprint_start = str(cfg.get("sprint_start") or min([d for d in starts if d] or [""]))   # day 1
@@ -635,7 +734,8 @@ def render(entries: list[dict], shots: dict, cfg: dict, updated: str, featured: 
                        tabs=nav, solo="" if nav else " solo", base_css=BASE_CSS, updated=updated, count=len(entries),
                        tile=lay["tile_min_px"], ratio=lay["thumb_ratio"],   # both validated in layout()
                        offline_cfg=json.dumps({"enabled": bool(OFFLINE["enabled"]), "sw": OFFLINE["sw"], "manifest": OFFLINE["manifest"], "meta": OFFLINE["meta"],
-                                               "prefix": OFFLINE["cache_prefix"]}))
+                                               "prefix": OFFLINE["cache_prefix"], "game_prefix": OFFLINE["game_prefix"], "game_meta": OFFLINE["game_meta"],
+                                               "games": [{"key": g["key"], "title": g["title"]} for g in games or []]}).replace("<", "\\u003c"))
 
 
 def frame(box: dict, vw: float, vh: float, rw: float, rh: float) -> tuple[float, float, float, float]:
@@ -1001,7 +1101,8 @@ def main(argv: list[str]) -> int:
         print(f"::warning::showcase: {w}")
     pages = ["work"] + (["collections"] if colls else []) + (["daily"] if daily else [])
     stamp = date.today().strftime("%b %-d")
-    (out / "index.html").write_text(render(final, shots, {**cfg, "sprint_url": base}, stamp, featured, latest, pages))
+    games = offline_games(cfg.get("offline_games", OFFLINE["games"]), final, sprint_dir, base)
+    (out / "index.html").write_text(render(final, shots, {**cfg, "sprint_url": base}, stamp, featured, latest, pages, games))
     if daily:   # only builds the homepage already shows, described the same way
         (out / DAILY["path"]).mkdir(parents=True, exist_ok=True)
         (out / DAILY["path"] / "index.html").write_text(render_daily(daily, {**cfg, "sprint_url": base}, stamp, pages, date.today()))
@@ -1031,9 +1132,11 @@ def main(argv: list[str]) -> int:
     if not cfg.get("indexable"):
         (out / "robots.txt").write_text("User-agent: *\nDisallow: /\n")
     man = offline_manifest(out)   # after every page, picture and vendored file is in place
+    games = [{**g, "files": game_files(g, out)} for g in games]
+    man["games"] = [{k: g[k] for k in ("key", "version", "files")} for g in games]
     (out / OFFLINE["manifest"]).write_text(json.dumps(man))
-    (out / OFFLINE["sw"]).write_text(service_worker(man["files"]))
-    print(f"offline    {len(man['files'])} files in the offline copy ({man['version']})")
+    (out / OFFLINE["sw"]).write_text(service_worker(man["files"], games))
+    print(f"offline    {len(man['files'])} files in the offline copy ({man['version']}); {len(games)} games with their own button")
     for e in final:
         print(f"shown      {e['key']}{'' if shots.get(e['key']) else '  (no screenshot)'}{'  (day build: no latest)' if e.get('current') is False else ''}")
     print(f"featured   {', '.join(e['key'] for e in featured) or '(none pinned)'}")
