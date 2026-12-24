@@ -21,11 +21,12 @@ def entry(key, href, day=None):
 def test_only_published_self_contained_builds_get_a_button(tmp_path, capsys):
     (tmp_path / "a-latest.html").write_text('<img src="data:x"><a href="other.html">x</a><script>1</script>')
     (tmp_path / "b.html").write_text('<script src="vendor/three.js"></script>')
-    es = [entry("a", "a-latest.html", "a.html"), entry("b", "b.html"), entry("c", "gone.html"),
+    (tmp_path / "e.html").write_text('<script src="https://cdn.x/three.js"></script>')
+    es = [entry("a", "a-latest.html", "a.html"), entry("b", "b.html"), entry("c", "gone.html"), entry("e", "e.html"),
           {"key": "d", "title": "D", "sprint_href": "https://x.io/d.html", "href": "https://x.io/d.html"}]
-    got = bs.offline_games(["a", "a", "b", "c", "d", "nope"], es, tmp_path, BASE)
+    got = bs.offline_games(["a", "a", "b", "c", "d", "e", "nope"], es, tmp_path, BASE)
     assert [(g["key"], g["url"], g["day"]) for g in got] == [("a", "/sprint/a-latest.html", "/sprint/a.html")]
-    assert capsys.readouterr().out.count("::warning::") == 4
+    assert capsys.readouterr().out.count("::warning::") == 5
     v = got[0]["version"]
     (tmp_path / "a-latest.html").write_text("new")
     assert bs.offline_games(["a"], es, tmp_path, BASE)[0]["version"] != v
@@ -87,18 +88,26 @@ def site(tmp_path):
     build()
 
     class Quiet(SimpleHTTPRequestHandler):
+        drop = ""   # a path whose connection breaks, as on a bad signal
+
+        def do_GET(self):
+            if self.drop and self.path.startswith(self.drop):
+                self.close_connection = True
+                return self.connection.close()
+            super().do_GET()
+
         def log_message(self, *a):
             pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(tmp_path)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield tmp_path, f"http://127.0.0.1:{srv.server_port}/", build
+    yield tmp_path, f"http://127.0.0.1:{srv.server_port}/", build, Quiet
     srv.shutdown()
 
 
 def test_save_one_game_then_open_it_with_no_network(site):
     from playwright.sync_api import Error, sync_playwright
-    root, url, build = site
+    root, url, build, server = site
     with sync_playwright() as p:
         b = p.chromium.launch()
         ctx = b.new_context()
@@ -132,6 +141,13 @@ def test_save_one_game_then_open_it_with_no_network(site):
         page.wait_for_function("document.getElementById('offline-games-s').textContent.startsWith(\"Couldn't save\")")
         assert len(page.evaluate("caches.keys()")) == 2
         (root / "gone").rename(root / "builds/a")
+        # a connection that breaks: the worker must not pass the old game off as the new one
+        server.drop = "/sprint/a.html"
+        btn.click()
+        page.wait_for_function("document.getElementById('offline-games-s').textContent.startsWith('Saving')")
+        page.wait_for_function("!document.querySelector('[data-game=a]').disabled")
+        assert page.inner_text("#offline-games-s").startswith("Couldn't save") and btn.inner_text() == "Update A"
+        server.drop = ""
         btn.click()
         page.wait_for_function(ready)
         assert len(page.evaluate("caches.keys()")) == 2

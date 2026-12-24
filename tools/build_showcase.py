@@ -379,7 +379,13 @@ Every tile opens its build's page: open it there, or its daily build. Pages are 
         b.disabled = true; gst.textContent = "Saving " + g.title + "…";
         const name = OFF.game_prefix + g.key + "-" + Date.now();
         try {{
-          await navigator.serviceWorker.register(OFF.sw);   // a saved copy can't open without the worker, so a failure here is a failed save
+          // a saved copy can't open without today's worker, so a failure here is a failed save
+          const reg = await navigator.serviceWorker.register(OFF.sw);
+          if (reg.active) await reg.update();
+          const w = reg.installing || reg.waiting;
+          if (w) await new Promise((ok, no) => w.addEventListener("statechange", () => {{
+            if (w.state === "activated") ok(); else if (w.state === "redundant") no(new Error("worker didn't start"));
+          }}));
           await navigator.serviceWorker.ready;
           const now = (await games()).find(x => x.key === g.key);
           if (!now) throw new Error("not offered any more");
@@ -498,12 +504,12 @@ OFFLINE = {
     "game_prefix": "agentic-builds-game-",   # one cache per saved game; must not start with cache_prefix, whose caches the big button replaces
     "game_meta": "offline-game-meta.json",   # cache-only record, like meta
 }
-LOADS_LOCAL = re.compile(r"""<(?:script|link|img|audio|video|source|iframe)\b[^>]{0,2000}?\s(?:src|href)\s*=\s*["']?(?!data:|blob:|#|https?:|//|\$\{)[^"'\s>]""", re.I)
+LOADS_LOCAL = re.compile(r"""<(?:script|link|img|audio|video|source|iframe)\b[^>]{0,2000}?\s(?:src|href)\s*=\s*["']?(?!data:|blob:|#|\$\{)[^"'\s>]""", re.I)
 
 
 def offline_games(keys, entries: list[dict], sprint_dir: Path | None, base: str) -> list[dict]:
     """The builds that get a "Save offline" button: {key, title, url, day, version}. Only pages the sprint site already
-    published, on this origin, whose tags load no files beside them (those would open broken). A build whose current
+    published, on this origin, whose tags load no other files, here or elsewhere (those would open broken). A build whose current
     version lives on its own site offers its day build instead, and the button says which one."""
     if not isinstance(keys, (list, tuple)):
         print("::warning::showcase: offline_games must be a list of tile keys; no buttons")
@@ -597,6 +603,7 @@ async function saved(key) {{
 }}
 self.addEventListener("fetch", (e) => {{
   const r = e.request, u = new URL(r.url);
+  if (r.cache === "reload" && r.mode !== "navigate") return;   // a save button fetching a new copy: never hand it the old one
   if (r.method !== "GET" || u.origin !== location.origin || !PATHS.has(u.pathname)) return;
   const key = u.pathname === "/index.html" ? "/" : u.pathname;
   e.respondWith((async () => {{
