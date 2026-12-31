@@ -29,5 +29,14 @@ Runs the refresh's own discovery on a fresh clone of the repo's default branch. 
 ## Nightly refresh
 Added in a follow-up PR: a scheduled workflow that checks out `index`, runs the engine, commits the results back to `index`, and publishes the homepage.
 
+## Work lists (the To do tab)
+`work_lists.py` reads hand-kept JSON lists from one of your repos (`config.work_lists` in `index.yml`) and shows them on the Command Center. Items can carry any facts; its header says which few get special treatment. Name an item's branch after its ID and it shows as in progress instead of also landing in the queue.
+```yaml
+work_lists:
+  repo: demo_lists
+  lists:
+    - {file: plans.json, title: Outstanding}
+```
+
 ## Contributing
 Outside PRs are welcome, but their workflow runs wait for the owner's approval and they are never merged automatically.

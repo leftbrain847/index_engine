@@ -23,6 +23,7 @@ import yaml
 
 from index import needs_setup
 import project_file
+import work_lists
 from sprint import entries as sprint_entries
 
 HERE = Path(__file__).parent
@@ -561,7 +562,7 @@ def setup_block(items: list[dict], index_cfg: dict, link) -> list[str]:
     return L + ([""] + [f"<sub>{' — '.join(hints)}</sub>"] if hints else []) + [""]
 
 
-def render(repos, findings, decisions, rubric, index_cfg) -> None:
+def render(repos, findings, decisions, rubric, index_cfg, started=None) -> None:
     S = rubric["settings"]
     cat_order = S["category_order"]
     order = S.get("tabs") or list(TABS)
@@ -931,6 +932,7 @@ def render(repos, findings, decisions, rubric, index_cfg) -> None:
                  for n, r in repos.items()}
     (HERE / "findings.json").write_text(json.dumps(
         {"graded": today.isoformat(), "stamp": stamp, "repos": repo_info, "toolbox": toolbox,
+         "work_started": started or {},     # To do items being worked on: ID -> branches (work_lists.claim)
          "grades": {n: {"score": s, "grade": g} for n, (s, g) in grades.items()},
          "findings": [{**asdict(f), "status": status(f), "active": f.repo in active, "in_queue": in_queue(f), "pr": dec(f).get("pr"),
                        "first_seen": str(seen(f)), "age": age(f), "due_in": due_in(f), "overdue": overdue(f)} for f in sorted(findings, key=rank)]},
@@ -962,8 +964,9 @@ def main(scan_dir: str) -> None:
     import deps                          # libraries with known vulnerabilities (OSV); read-only
     findings += deps.check(scan, repos, index_cfg, rubric)
     findings = [f for f in findings if keep_finding(f, repos, retired)]
+    findings, started = work_lists.claim(index_cfg, scan, findings)   # a To do item's own branch isn't reported twice
     decisions = save_tasks(load_tasks(), findings, str(rubric["settings"].get("history_start", "")) or None, retired)
-    render(repos, findings, decisions, rubric, index_cfg)
+    render(repos, findings, decisions, rubric, index_cfg, started)
     print(f"graded {len(repos)} repos, {len(findings)} findings, "
           f"{sum(1 for f in findings if f.severity == 'critical')} critical")
 

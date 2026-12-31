@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from sprint import entries as sprint_entries  # noqa: E402
 from index import needs_setup  # noqa: E402
 import project_file  # noqa: E402
+import work_lists  # noqa: E402
 TEMPLATE = ROOT / "tools" / "command_center.template.html"
 OUT = ROOT / "command_center.html"
 PLACEHOLDER = "/*__DATA__*/null"
@@ -101,6 +102,7 @@ def build_data(scan: str | None = None) -> dict:
         "needs_setup": [{**it, "last": (stats.get(it["repo"]) or {}).get("last"),
                          "started": str((stats.get(it["repo"]) or {}).get("started") or "")}
                         for it in needs_setup(index, findings["repos"])],
+        "work_lists": work_lists.view(index, scan, sprint, findings.get("work_started") or {}),   # To do tab; None hides it
         "pinned": pinned(index),   # index.yml config.pinned: links at the top of Now
         "setup_hints": {"themes": index.get("config", {}).get("themes") or [], "tags": index.get("config", {}).get("tags") or []},
     }

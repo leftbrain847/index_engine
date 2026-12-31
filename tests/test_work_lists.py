@@ -1,0 +1,168 @@
+"""The To do tab: free-form lists read from one repo, shown once, never reported twice. All data here is made up."""
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+import build_artifact as ba  # noqa: E402
+import work_lists as wl  # noqa: E402
+from fixture_scan import bare_repo  # noqa: E402
+
+PLANS = {
+    "first_thing": {"what": "Do the first thing", "repo": "demo_game", "status": "ready", "when": "anytime", "after": [],
+                    "brief": "first.md", "added": "2026-01-02"},
+    "second_thing": {"what": "Then the second", "repo": "demo_game", "status": "ready", "after": ["first_thing"]},
+    "third_thing": {"what": "Someday", "status": "waiting", "mood": "curious", "size": {"hours": 3}, "links": ["a", "b"]},
+    "old_thing": {"what": "Already done", "status": "done"},
+    "bare_thing": {},
+}
+IDEAS = {
+    "space_golf": {"what": "Golf on the moon", "repo": "space_golf", "status": "picked", "added": "2026-01-05", "score": 7},
+    "no_status": {"what": "An idea with its own facts", "vibe": "https://example.com/vibe", "evil": "<img src=x onerror=alert(1)></script>"},
+}
+
+
+def cfg(**kw):
+    lists = [{"file": "plans.json", "title": "Outstanding"}, {"file": "ideas.json", "title": "New builds"}]
+    return {"config": {"owner": "someone", "work_lists": {"repo": "demo_lists", "lists": lists, **kw}}}
+
+
+@pytest.fixture
+def scan(tmp_path):
+    def make(plans=json.dumps(PLANS), ideas=json.dumps(IDEAS)):
+        bare_repo(tmp_path, "demo_lists", {"plans.json": plans, "ideas.json": ideas})
+        return tmp_path
+    return make
+
+
+def finding(check="unmerged-active", repo="demo_game", branch="first_thing"):
+    return SimpleNamespace(check=check, repo=repo, evidence=[branch])
+
+
+def by_id(view):
+    return {it["id"]: it for li in view["lists"] for it in li["items"]}
+
+
+def test_off_without_a_repo():
+    assert wl.read({}, None) == [] and wl.view({"config": {}}, None, [], {}) is None
+    assert wl.view(cfg(enabled=False), None, [], {}) is None
+    assert wl.claim({}, None, [finding()]) == ([finding()], {})
+
+
+def test_any_facts_pass_through_untouched(scan):
+    got = by_id(wl.view(cfg(), scan(), [], {}))
+    assert {i: it["facts"] for i, it in got.items()} == {**PLANS, **IDEAS}
+
+
+def test_states(scan):
+    got = by_id(wl.view(cfg(), scan(), [], {"third_thing": ["claude/third_thing"]}))
+    assert {i: it["state"] for i, it in got.items()} == {
+        "first_thing": "ready", "second_thing": "open", "third_thing": "started", "old_thing": "finished",
+        "bare_thing": "open", "space_golf": "open", "no_status": "open"}
+    assert got["second_thing"]["blocked"] == ["first_thing"]
+    assert got["third_thing"]["label"] == "Later"          # "waiting" would read like "Waiting on you"
+
+
+def test_start_prompt_and_brief(scan):
+    got = by_id(wl.view(cfg(), scan(), [], {}))
+    assert got["first_thing"]["prompt"] == "In someone/demo_lists, read first.md and do it."
+    assert got["first_thing"]["brief"] == "https://github.com/someone/demo_lists/blob/HEAD/first.md"
+    assert got["bare_thing"]["prompt"] == "In someone/demo_lists, read item bare_thing in plans.json and do it."
+    for bad in ("javascript:alert(1)", "../../other/file.md", "/etc/x", 'x"y.md', "http://example.com/x", 5, None):
+        v = wl.view(cfg(), None, [], {})   # no scan: notes only, still a view
+        assert all(li["note"] for li in v["lists"])
+        assert not (wl.HTTPS.fullmatch(wl.text(bad)) or wl.PATH.fullmatch(wl.text(bad)))
+
+
+def test_built_comes_from_the_sprint_log(scan):
+    s = scan()
+    day = lambda d, repo="space_golf": {"date": d, "repo": repo}
+    state = lambda sprint: by_id(wl.view(cfg(), s, sprint, {}))["space_golf"]
+    assert state([day("2026-01-04")])["state"] == "open"                    # built before the idea was added
+    assert state([day("2026-01-06", "other")])["state"] == "open"
+    got = state([day("2026-01-08"), day("2026-01-06")])
+    assert (got["state"], got["built"], got["label"]) == ("finished", "2026-01-06", "Built")
+    ready = by_id(wl.view(cfg(), s, [day("2026-01-08", "demo_game")], {}))["first_thing"]
+    assert ready["state"] == "ready"                                        # only picked items turn into built
+
+
+def test_an_items_branch_is_not_reported_twice(scan):
+    s = scan()
+    mine = [finding(), finding(branch="claude/first_thing"), finding(branch="first_thing_2")]
+    others = [finding(check="unmerged-stale"), finding(repo="other"), finding(branch="first_thing_else"),
+              finding(branch="not_first_thing"), finding(branch="old_thing"), finding(check="no-tests")]
+    kept, started = wl.claim(cfg(), s, mine + others)
+    assert kept == others
+    assert started == {"first_thing": ["first_thing", "claude/first_thing", "first_thing_2"]}
+
+
+@pytest.mark.parametrize("raw", ["{", "5", '"x"', "[" * 100000])
+def test_a_bad_file_is_a_note_not_a_crash(scan, raw):
+    plans, ideas = wl.read(cfg(), scan(plans=raw))
+    assert plans["items"] == [] and "couldn't be read" in plans["note"]
+    assert len(ideas["items"]) == 2 and ideas["note"] is None
+
+
+def test_odd_items_are_counted_and_an_array_works(scan):
+    plans, _ = wl.read(cfg(), scan(plans=json.dumps([{"id": "a", "what": "A"}, "junk", {"what": "no id"}])))
+    assert plans["items"] == [{"id": "a", "facts": {"what": "A"}}] and "2 items skipped" in plans["note"]
+
+
+def test_missing_too_big_and_fork(scan):
+    s = scan()
+    assert "no such file" in wl.read(cfg(lists=[{"file": "nope.json"}]), s)[0]["note"]
+    assert "over 10 bytes" in wl.read(cfg(max_bytes=10), s)[0]["note"]
+    (s / "forks.txt").write_text("demo_lists\n")
+    assert "fork" in wl.read(cfg(), s)[0]["note"]
+
+
+def page_html(view):
+    data = {**ba.build_data(), "work_lists": view}
+    blob = json.dumps(data, separators=(",", ":"), default=str).replace("</", "<\\/")
+    return ba.TEMPLATE.read_text().replace(ba.PLACEHOLDER, blob)
+
+
+@pytest.mark.skipif(not shutil.which("chromium") and not shutil.which("google-chrome")
+                    and not Path.home().joinpath(".cache/ms-playwright").exists(), reason="no browser")
+def test_the_tab_on_a_phone(scan, tmp_path):
+    pw = pytest.importorskip("playwright.sync_api")
+    html = page_html(wl.view(cfg(), scan(), [], {"third_thing": ["claude/third_thing"]}))
+    assert len(re.findall("</script>", html)) == 1
+    with pw.sync_playwright() as p:
+        exe = shutil.which("google-chrome")
+        browser = p.chromium.launch(**({"executable_path": exe} if exe else {}))
+        errors = []
+
+        def load(name, text):
+            (tmp_path / name).write_text(text)
+            page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.route("https://fonts.**", lambda r: r.fulfill(status=200, body=""))
+            page.goto((tmp_path / name).as_uri())
+            return page
+
+        page = load("on.html", html)
+        ids = lambda: page.eval_on_selector_all("[data-todo]", "els => els.map(e => e.dataset.todo)")
+        assert ids() == ["first_thing"]                                     # Now: ready items only
+        page.click("nav button[data-tab=todo]")
+        assert page.inner_text("nav button[data-tab=todo] .n") == "6"
+        assert ids() == ["third_thing", "first_thing", "second_thing", "bare_thing", "old_thing", "space_golf", "no_status"]
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+        text = page.inner_text("#view")
+        for want in ("In progress", "mood", "curious", '{"hours":3}', "a, b", "score", "<img src=x", "bare_thing"):
+            assert want in text                                             # unknown facts show, markup stays text
+        assert page.locator("#view img").count() == 0
+        assert page.locator('a[href="https://example.com/vibe"]').count() == 1
+        assert page.evaluate("document.documentElement.scrollWidth") <= 392
+        assert min(page.eval_on_selector_all(".btn", "els => els.filter(b => b.offsetParent).map(b => b.getBoundingClientRect().height)")) >= 44
+
+        page = load("off.html", page_html(None))
+        assert page.locator("nav button[data-tab=todo]").count() == 0
+        assert errors == []
+        browser.close()

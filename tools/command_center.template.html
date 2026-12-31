@@ -117,6 +117,9 @@ table.plain{border-collapse:collapse;font-size:13.5px;width:100%}
 table.plain td,table.plain th{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left}
 .wrapx{overflow-x:auto}
 .card.setup .stripe{background:var(--accent)}
+.stripe.started{background:var(--accent)}.stripe.ready{background:var(--good)}
+.btn.link{display:inline-flex;align-items:center;text-decoration:none}
+.kv dd{min-width:0;overflow-wrap:anywhere}
 .hint{font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
 </style>
 </head>
@@ -135,7 +138,7 @@ const SEV = {critical: 4, high: 3, medium: 2, low: 1};
 const CAT = {security: "Security", "lost-work": "Lost work", reliability: "Reliability", reuse: "Reuse & sprawl"};
 const CAT_SHORT = {security: "Sec", "lost-work": "Lost", reliability: "Rel", reuse: "Reuse"};
 const VERB = {"main-is-hollow": "merge stranded work into main", "no-gitignore": "add .gitignore", "no-tests": "add tests", "no-ci": "add CI"};
-const TABS = [["now", "Now"], ["queue", "Queue"], ["lost", "Lost work"], ["health", "Health"], ["sprint", "Sprint"],
+const TABS = [["now", "Now"], ...(D.work_lists ? [["todo", "To do"]] : []), ["queue", "Queue"], ["lost", "Lost work"], ["health", "Health"], ["sprint", "Sprint"],
   ["toolbox", "Toolbox"], ["cleanup", "Cleanup"], ["portfolio", "Portfolio"], ["reports", "Reports"], ["guide", "Guide"]];
 const TODAY = (D.graded || "").slice(0, 10);
 const state = {tab: "now", q: "", cat: "all", sev: "all", scope: "queue", sort: "rank", report: null, hq: "", hsort: "score",
@@ -279,6 +282,35 @@ function setupSection() {
   }).join("") + `<p class="hint">${hs.themes && hs.themes.length ? "Themes: " + esc(hs.themes.join(" · ")) : ""}${hs.tags && hs.tags.length ? " — Tags: " + esc(hs.tags.join(" · ")) : ""}</p>`;
 }
 
+/* ---------- to do ---------- */
+// Hand-kept lists (D.work_lists, built by work_lists.view). Facts are free-form: what the card doesn't place itself
+// goes in the details as it is, so a new fact shows up with no change here.
+const todoLists = () => (D.work_lists || {}).lists || [];
+const todoItems = () => todoLists().flatMap(l => l.items);
+const TODO_PLACED = ["what", "repo", "status", "when", "brief", "after"];
+const TODO_ORDER = {started: 0, ready: 1, open: 2, finished: 3};
+const factText = v => v === null || v === undefined || v === "" ? "" : Array.isArray(v) && v.every(x => typeof x !== "object") ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v);
+const factHtml = v => { const s = factText(v); return /^https:\/\/[^\s"<>]+$/.test(s) ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer">${esc(s)}</a>` : esc(s); };
+function todoCard(it) {
+  const f = it.facts, repo = typeof f.repo === "string" ? f.repo : "", label = it.state === "started" ? "In progress" : it.label;
+  const extra = Object.entries(f).filter(([k, v]) => !TODO_PLACED.includes(k) && factText(v) && factText(v) !== "[]" && factText(v) !== "{}");
+  return `<article class="card todo" data-todo="${esc(it.id)}"><div class="top"><div class="stripe ${it.state}"></div><div class="body">
+    <div class="title">${esc(factText(f.what) || it.id)}</div>
+    <div class="row">${label ? `<span class="pill">${esc(label)}</span>` : ""}${repo ? (D.repos[repo] ? `<button class="btn ghost" data-report="${esc(repo)}">${esc(repo)}</button>` : `<span class="sub">${esc(repo)}</span>`) : ""}</div>
+    ${factText(f.when) && it.state !== "finished" ? `<div class="sub">When: ${esc(factText(f.when))}</div>` : ""}${it.blocked.length && it.state !== "finished" ? `
+    <div class="sub">After: ${esc(it.blocked.join(", "))}</div>` : ""}${it.branches.length ? `
+    <div class="sub">Branch: ${it.branches.map(b => `<code>${esc(b)}</code>`).join(" ")}</div>` : ""}${it.built ? `
+    <div class="sub">Built ${esc(it.built)}</div>` : ""}
+    <div class="btns">${it.state !== "finished" ? `<button class="btn primary" data-todo-copy="${esc(it.id)}">Copy start prompt</button>` : ""}${it.brief ? `<a class="btn link" href="${esc(it.brief)}" target="_blank" rel="noopener noreferrer">Brief</a>` : ""}</div>
+    <details><summary>Details</summary><dl class="kv"><dt>id</dt><dd><code>${esc(it.id)}</code></dd>${extra.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${factHtml(v)}</dd>`).join("")}</dl></details>
+  </div></div></article>`;
+}
+function todoNow() {
+  const ready = todoItems().filter(it => it.state === "ready"), n = (D.work_lists || {}).now_max || 0;
+  if (!ready.length || !n) return "";
+  return `<h2>Ready to start</h2>` + ready.slice(0, n).map(todoCard).join("") + `<button class="btn" data-goto="todo">All to-do items</button>`;
+}
+
 /* ---------- pieces ---------- */
 function decisionButtons(fs, scope) {
   const dis = D.demo || (state.db && state.canWrite) ? "" : " disabled";
@@ -320,6 +352,7 @@ V.now = () => {
     h += rv.map(f => `<div class="area"><span class="k">${esc(f.repo)}</span><span class="v">${f.pr ? `<a href="${esc(f.pr)}">Review PR #${esc(f.pr.split("/").pop())}</a>` : "Approved, PR not opened yet"} · ${esc(VERB[f.check] || f.title)}</span></div>`).join("");
     if (pd.length) h += `<div class="area"><span class="k">Awaiting Claude</span><span class="v">${pd.length} decision${pd.length > 1 ? "s" : ""} you made here: Claude applies them next session</span><span class="sub">${pd.slice(0, 6).map(f => `${esc(local(f).action)} ${esc(f.repo)} · ${esc(f.code)}`).join(" · ")}${pd.length > 6 ? " …" : ""}</span></div>`;
   }
+  h += todoNow();
   h += `<h2>Up next</h2><div class="btns"><button class="btn" data-ask="twenty">What should I do in 20 minutes?</button></div><div class="answer" id="ans-twenty" hidden></div>`;
   h += gs.slice(0, 5).map(([c, fs]) => groupCard(c, fs)).join("") || `<p class="empty">Queue is clear.</p>`;
   if (gs.length > 5) h += `<button class="btn" data-goto="queue">All ${q.length} tasks in ${gs.length} groups</button>`;
@@ -332,6 +365,11 @@ V.now = () => {
     <button class="area" data-goto="cleanup"><span class="k">Cleanup</span><span class="v">${cleanup().length} open</span></button></div>`;
   return h;
 };
+V.todo = () => todoLists().map(l => {
+  const by = l.items.map((it, i) => [it, i]).sort((a, b) => TODO_ORDER[a[0].state] - TODO_ORDER[b[0].state] || a[1] - b[1]).map(x => x[0]);
+  const open = by.filter(it => it.state !== "finished"), done = by.filter(it => it.state === "finished");
+  return `<h2>${esc(l.title)} · ${open.length}</h2>${l.note ? `<p class="miss">${esc(l.note)}</p>` : ""}${open.map(todoCard).join("") || (l.note ? "" : '<p class="empty">Nothing here yet.</p>')}${done.length ? `<details><summary>Finished · ${done.length}</summary>${done.map(todoCard).join("")}</details>` : ""}`;
+}).join("") + `<p class="hint">Tell Claude to add or change an item. It shows here after the next full build.</p>`;
 V.queue = () => `<div class="controls">
     <input id="q" type="search" placeholder="Search repo, finding, code" value="${esc(state.q)}" aria-label="Search findings">
     <select id="scope" aria-label="Scope"><option value="queue">Active queue</option><option value="open">All open</option><option value="all">Everything</option></select>
@@ -459,7 +497,7 @@ V.guide = () => {
 };
 
 /* ---------- shell ---------- */
-function counts() { return {queue: queue().length, lost: lostWork().length, cleanup: cleanup().length}; }
+function counts() { return {todo: todoItems().filter(it => it.state !== "finished").length, queue: queue().length, lost: lostWork().length, cleanup: cleanup().length}; }
 function paintTabs() {
   const c = counts();
   $("#tabs").innerHTML = TABS.map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" data-tab="${k}">${l}${c[k] ? `<span class="n">${c[k]}</span>` : ""}</button>`).join("");
@@ -486,7 +524,7 @@ function findGroup(scope) {
 }
 
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-tab],[data-goto],[data-report],[data-back],[data-act],[data-copy],[data-ask],[data-uat],[data-day],[data-tag],[data-undo],[data-setup-copy],[data-setup-ask],[data-setup-send]");
+  const t = e.target.closest("[data-tab],[data-goto],[data-report],[data-back],[data-act],[data-copy],[data-ask],[data-uat],[data-day],[data-tag],[data-undo],[data-todo-copy],[data-setup-copy],[data-setup-ask],[data-setup-send]");
   if (!t) return;
   if (t.dataset.tab) return go(t.dataset.tab, {report: null});
   if (t.dataset.goto) return go(t.dataset.goto, {report: null});
@@ -497,6 +535,7 @@ document.addEventListener("click", e => {
   if (t.dataset.act) return decide(findGroup(t.dataset.scope), t.dataset.act);
   if (t.dataset.undo) return undo(t.dataset.undo);
   if (t.dataset.uat) return saveUat(t.dataset.name, t.dataset.uat);
+  if (t.dataset.todoCopy) { const it = todoItems().find(x => x.id === t.dataset.todoCopy); try { navigator.clipboard.writeText(it.prompt).then(() => toast("Prompt copied"), () => toast("Copy isn't allowed here")); } catch (_) { toast("Copy isn't allowed here"); } return; }
   if (t.dataset.setupCopy) { try { navigator.clipboard.writeText(setupLine(t.dataset.setupCopy)).then(() => toast("Line copied"), () => toast("Copy isn't allowed here")); } catch (_) { toast("Copy isn't allowed here"); } return; }
   if (t.dataset.setupSend) return saveSetup(t.dataset.setupSend);
   if (t.dataset.setupAsk) { const it = setupItems().find(x => x.repo === t.dataset.setupAsk); return it && ask("setup-" + setupId(it.repo), setupPrompt(it)); }
