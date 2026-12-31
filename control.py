@@ -699,7 +699,7 @@ def render(repos, findings, decisions, rubric, index_cfg, claimed=None) -> None:
     dist = {}
     for n in repos:
         dist[grades[n][1]] = dist.get(grades[n][1], 0) + 1
-    parked = sum(1 for f in findings if status(f) == 'open' and not in_queue(f))
+    parked = sum(1 for f in findings if status(f) == 'open' and not in_queue(f) and f.code not in claimed)
     L += ["### Areas", "",
           "| Area | Status |", "|---|---|",
           f"| [Health]({rel(here, TABS['health'][1])}) | " + " · ".join(f"{g} {dist[g]}" for g in ["A", "B", "C", "D", "F", "—"] if g in dist) + " |",

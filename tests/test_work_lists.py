@@ -143,6 +143,10 @@ def test_a_claimed_branch_leaves_the_queue_but_keeps_its_record(tmp_path):
 
     before, off = run(False)
     code = off["first_thing"]["code"]
+    _, open_ = run(True)
+    assert off["first_thing"]["in_queue"] and not open_["first_thing"]["in_queue"] and open_["something_else"]["in_queue"]
+    queue = (root / "control" / "queue.md").read_text()
+    assert code not in queue and open_["something_else"]["code"] in queue
     tasks = yaml.safe_load((root / "tasks.yml").read_text())
     tasks["decisions"][code]["status"] = "approved"
     (root / "tasks.yml").write_text(yaml.safe_dump(tasks))
@@ -188,6 +192,30 @@ def test_same_id_in_two_lists_stays_two_items(tmp_path):
     plans, ideas = wl.view(cfg(), tmp_path, [], started("a", "a", "ideas.json"))["lists"]
     assert (plans["items"][0]["state"], ideas["items"][0]["state"]) == ("open", "started")
     assert plans["items"][0]["key"] != ideas["items"][0]["key"]
+
+
+def test_the_closest_id_gets_the_branch_and_after_reaches_other_lists(tmp_path):
+    plans = {"a": {"repo": "r"}, "a_2": {"repo": "r"}, "w": {"status": "ready", "after": "idea"}, "n": {"status": "ready", "after": 5}}
+    for name, status in (("open", "idea"), ("done", "built")):
+        scan = tmp_path / name
+        scan.mkdir()
+        bare_repo(scan, "demo_lists", {"plans.json": json.dumps(plans), "ideas.json": json.dumps({"idea": {"status": status}})})
+        got = by_id(wl.view(cfg(), scan, [], []))
+        assert (got["w"]["state"], got["n"]["state"]) == ("ready" if status == "built" else "open", "open")
+    claims = wl.claim(cfg(), scan, [finding(repo="r", branch=b) for b in ("a", "a_2", "a_3")], [])
+    assert [c["id"] for c in claims.values()] == ["a", "a_2", "a"]
+
+
+@pytest.mark.parametrize("bad", [{"repo": "x" * 300}, {"repo": "a\0b"}, *({"lists": [{"file": f}]} for f in ("a\0b", "\ud800", "x" * 200000, "../x"))])
+def test_unusable_names_never_stop_the_build(scan, bad):
+    s = scan()
+    wl.claim(cfg(**bad), s, [finding()], [])
+    wl.view(cfg(**bad), s, [], [])
+
+
+def test_absurd_nesting_is_a_note(scan):
+    plans, _ = wl.read(cfg(), scan(plans='{"a": {"x": ' + "[" * 800 + "]" * 800 + "}}"))
+    assert plans["items"] == [] and "nested" in plans["note"]
 
 
 def test_an_id_used_twice_in_a_file_is_noted(scan):
@@ -252,6 +280,15 @@ def test_the_tab_on_a_phone(scan, tmp_path):
         assert page.locator('a[href="https://example.com/vibe"]').count() == 1
         assert page.evaluate("document.documentElement.scrollWidth") <= 392
         assert min(page.eval_on_selector_all(".btn", "els => els.filter(b => b.offsetParent).map(b => b.getBoundingClientRect().height)")) >= 44
+
+        # Lost work leaves out a claimed branch
+        base = {"check": "unmerged-active", "category": "lost-work", "severity": "medium", "status": "open", "in_queue": False, "title": "t",
+                "why": "w", "prompt": "p", "detail": "", "evidence": [], "due_in": None, "age": 0, "overdue": False}
+        lost = [{**base, "code": "c1", "id": "c1", "repo": "seen_repo"}, {**base, "code": "c2", "id": "c2", "repo": "claimed_repo", "claimed": {"file": "f", "id": "i"}}]
+        page = load("lost.html", ba.TEMPLATE.read_text().replace(ba.PLACEHOLDER, ba.embed({**ba.build_data(), "findings": lost})))
+        page.click("nav button[data-tab=lost]")
+        shown = page.text_content("#view")
+        assert "seen_repo" in shown and "claimed_repo" not in shown
 
         page = load("off.html", page_html(None))
         assert page.locator("nav button[data-tab=todo]").count() == 0

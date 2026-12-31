@@ -46,14 +46,15 @@ DEFAULTS = {                       # overridden by index.yml → config.work_lis
 }
 CLAIMED_CHECK = "unmerged-active"
 HTTPS = re.compile(r"https://[^\s\"<>]{1,500}")
-PATH = re.compile(r"(?!/)(?!.*(^|/)\.\.(/|$))[\w .\-/]{1,300}")
+PATH = re.compile(r"(?!/)(?!.*(^|/)\.\.(/|$))[\w .\-/]{1,200}")
+MAX_DEPTH = 50                     # nesting inside a file; far deeper would break the page's own JSON reader
 
 
 def usable(key: str, v) -> object | None:
     """A setting's value if it has the right type (one word is fine where a list of words goes), else None."""
     want = DEFAULTS[key]
     if key == "repo":
-        return v if isinstance(v, str) and re.fullmatch(r"[\w.\-]+", v) else None
+        return v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.\-]{1,100}", v) else None
     if isinstance(want, bool):
         return v if isinstance(v, bool) else None
     if isinstance(want, int):
@@ -63,7 +64,7 @@ def usable(key: str, v) -> object | None:
     if isinstance(want, dict):
         return {str(k): str(x) for k, x in v.items()} if isinstance(v, dict) else None
     if key == "lists":
-        return [e for e in v if isinstance(e, dict) and text(e.get("file"))] if isinstance(v, list) else None
+        return [e for e in v if isinstance(e, dict) and PATH.fullmatch(text(e.get("file")))] if isinstance(v, list) else None
     return [v] if isinstance(v, str) else [str(x) for x in v] if isinstance(v, list) else None
 
 
@@ -96,6 +97,11 @@ def parse(raw: bytes, filename: str) -> tuple[list[dict], str | None]:
         pairs = list(data.items())
     else:
         return [], f"{filename} couldn't be read: not a list of items"
+    level, depth = [data], 0
+    while level and depth <= MAX_DEPTH:
+        level, depth = [x for v in level if isinstance(v, (dict, list)) for x in (v.values() if isinstance(v, dict) else v)], depth + 1
+    if level:
+        return [], f"{filename} couldn't be read: nested more than {MAX_DEPTH} deep"
     good, seen, repeated = [], set(), getattr(data, "repeated", 0)
     for i, f in pairs:
         if i in (None, "") or isinstance(i, (list, dict)) or not isinstance(f, dict):
@@ -146,7 +152,7 @@ def text(v) -> str:
 
 
 def ids(v) -> list[str]:
-    return [str(x) for x in v] if isinstance(v, list) else [v] if isinstance(v, str) and v else []
+    return [str(x) for x in v] if isinstance(v, list) else [str(v)] if isinstance(v, (str, int)) and v not in ("", True, False) else []
 
 
 def is_branch_of(branch: str, item_id: str) -> bool:
@@ -181,7 +187,8 @@ def claim(index_cfg: dict, scan: Path | str | None, findings: list, sprint: list
     for f in findings:
         if f.check != CLAIMED_CHECK or not f.evidence:
             continue
-        hit = next(((file, i) for repo, i, file in mine if repo == f.repo and is_branch_of(f.evidence[0], i)), None)
+        hits = [(file, i) for repo, i, file in mine if repo == f.repo and is_branch_of(f.evidence[0], i)]
+        hit = max(hits, key=lambda h: len(h[1]), default=None)     # `a_2` is item a_2's branch before it's a second one for item a
         if hit:
             out[f.code] = {"file": hit[0], "id": hit[1]}
     return out
