@@ -102,10 +102,16 @@ def build_data(scan: str | None = None) -> dict:
         "needs_setup": [{**it, "last": (stats.get(it["repo"]) or {}).get("last"),
                          "started": str((stats.get(it["repo"]) or {}).get("started") or "")}
                         for it in needs_setup(index, findings["repos"])],
-        "work_lists": work_lists.view(index, scan, sprint, findings.get("work_started") or {}),   # To do tab; None hides it
+        "work_lists": work_lists.view(index, scan, sprint, findings["findings"]),   # To do tab; None hides it
         "pinned": pinned(index),   # index.yml config.pinned: links at the top of Now
         "setup_hints": {"themes": index.get("config", {}).get("themes") or [], "tags": index.get("config", {}).get("tags") or []},
     }
+
+
+def embed(data: dict) -> str:
+    """JSON for the page's script tag. Every `<` is escaped: `</script>` would end the tag, and `<!--` followed by
+    `<script` would keep it from ending."""
+    return json.dumps(data, separators=(",", ":"), default=str).replace("<", "\\u003c")
 
 
 def main() -> int:
@@ -113,8 +119,7 @@ def main() -> int:
     tpl = TEMPLATE.read_text()
     if PLACEHOLDER not in tpl:
         sys.exit("template is missing the data placeholder")
-    blob = json.dumps(data, separators=(",", ":"), default=str).replace("</", "<\\/")   # never close the script tag
-    OUT.write_text(tpl.replace(PLACEHOLDER, blob))
+    OUT.write_text(tpl.replace(PLACEHOLDER, embed(data)))
     print(f"wrote {OUT.name}: {len(data['findings'])} findings, {len(data['repos'])} repos, {len(data['sprint'])} sprint builds")
     return 0
 

@@ -164,7 +164,7 @@ const inQueue = f => f.in_queue && isOpen(f);
 const queue = () => D.findings.filter(inQueue).sort(cmp);
 const review = () => D.findings.filter(f => f.status === "approved");
 const pending = () => D.findings.filter(f => local(f));
-const lostWork = () => D.findings.filter(f => f.category === "lost-work" && f.check !== "todo-debt" && (isOpen(f) || f.status === "approved")).sort(cmp);
+const lostWork = () => D.findings.filter(f => f.category === "lost-work" && f.check !== "todo-debt" && !f.claimed && (isOpen(f) || f.status === "approved")).sort(cmp);
 const cleanup = () => D.findings.filter(f => f.category === "reuse" && isOpen(f)).sort(cmp);
 function groups(list) { const m = new Map(); for (const f of list.slice().sort(cmp)) { if (!m.has(f.check)) m.set(f.check, []); m.get(f.check).push(f); } return [...m.entries()]; }
 function dueText(fs) {
@@ -283,17 +283,16 @@ function setupSection() {
 }
 
 /* ---------- to do ---------- */
-// Hand-kept lists (D.work_lists, built by work_lists.view). Facts are free-form: what the card doesn't place itself
-// goes in the details as it is, so a new fact shows up with no change here.
+// Hand-kept lists (D.work_lists, built by work_lists.view). Facts are free-form: the details list every one as it is,
+// so a new or oddly typed fact shows up with no change here.
 const todoLists = () => (D.work_lists || {}).lists || [];
 const todoItems = () => todoLists().flatMap(l => l.items);
-const TODO_PLACED = ["what", "repo", "status", "when", "brief", "after"];
 const TODO_ORDER = {started: 0, ready: 1, open: 2, finished: 3};
 const factText = v => v === null || v === undefined || v === "" ? "" : Array.isArray(v) && v.every(x => typeof x !== "object") ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v);
 const factHtml = v => { const s = factText(v); return /^https:\/\/[^\s"<>]+$/.test(s) ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer">${esc(s)}</a>` : esc(s); };
 function todoCard(it) {
   const f = it.facts, repo = typeof f.repo === "string" ? f.repo : "", label = it.state === "started" ? "In progress" : it.label;
-  const extra = Object.entries(f).filter(([k, v]) => !TODO_PLACED.includes(k) && factText(v) && factText(v) !== "[]" && factText(v) !== "{}");
+  const extra = Object.entries(f).filter(([, v]) => factText(v) && factText(v) !== "[]" && factText(v) !== "{}");
   return `<article class="card todo" data-todo="${esc(it.id)}"><div class="top"><div class="stripe ${it.state}"></div><div class="body">
     <div class="title">${esc(factText(f.what) || it.id)}</div>
     <div class="row">${label ? `<span class="pill">${esc(label)}</span>` : ""}${repo ? (D.repos[repo] ? `<button class="btn ghost" data-report="${esc(repo)}">${esc(repo)}</button>` : `<span class="sub">${esc(repo)}</span>`) : ""}</div>
@@ -301,7 +300,7 @@ function todoCard(it) {
     <div class="sub">After: ${esc(it.blocked.join(", "))}</div>` : ""}${it.branches.length ? `
     <div class="sub">Branch: ${it.branches.map(b => `<code>${esc(b)}</code>`).join(" ")}</div>` : ""}${it.built ? `
     <div class="sub">Built ${esc(it.built)}</div>` : ""}
-    <div class="btns">${it.state !== "finished" ? `<button class="btn primary" data-todo-copy="${esc(it.id)}">Copy start prompt</button>` : ""}${it.brief ? `<a class="btn link" href="${esc(it.brief)}" target="_blank" rel="noopener noreferrer">Brief</a>` : ""}</div>
+    <div class="btns">${it.state !== "finished" ? `<button class="btn primary" data-todo-copy="${esc(it.key)}">Copy start prompt</button>` : ""}${it.brief ? `<a class="btn link" href="${esc(it.brief)}" target="_blank" rel="noopener noreferrer">Brief</a>` : ""}</div>
     <details><summary>Details</summary><dl class="kv"><dt>id</dt><dd><code>${esc(it.id)}</code></dd>${extra.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${factHtml(v)}</dd>`).join("")}</dl></details>
   </div></div></article>`;
 }
@@ -535,7 +534,7 @@ document.addEventListener("click", e => {
   if (t.dataset.act) return decide(findGroup(t.dataset.scope), t.dataset.act);
   if (t.dataset.undo) return undo(t.dataset.undo);
   if (t.dataset.uat) return saveUat(t.dataset.name, t.dataset.uat);
-  if (t.dataset.todoCopy) { const it = todoItems().find(x => x.id === t.dataset.todoCopy); try { navigator.clipboard.writeText(it.prompt).then(() => toast("Prompt copied"), () => toast("Copy isn't allowed here")); } catch (_) { toast("Copy isn't allowed here"); } return; }
+  if (t.dataset.todoCopy) { const it = todoItems().find(x => x.key === t.dataset.todoCopy); try { navigator.clipboard.writeText(it.prompt).then(() => toast("Prompt copied"), () => toast("Copy isn't allowed here")); } catch (_) { toast("Copy isn't allowed here"); } return; }
   if (t.dataset.setupCopy) { try { navigator.clipboard.writeText(setupLine(t.dataset.setupCopy)).then(() => toast("Line copied"), () => toast("Copy isn't allowed here")); } catch (_) { toast("Copy isn't allowed here"); } return; }
   if (t.dataset.setupSend) return saveSetup(t.dataset.setupSend);
   if (t.dataset.setupAsk) { const it = setupItems().find(x => x.repo === t.dataset.setupAsk); return it && ask("setup-" + setupId(it.repo), setupPrompt(it)); }

@@ -562,7 +562,7 @@ def setup_block(items: list[dict], index_cfg: dict, link) -> list[str]:
     return L + ([""] + [f"<sub>{' — '.join(hints)}</sub>"] if hints else []) + [""]
 
 
-def render(repos, findings, decisions, rubric, index_cfg, started=None) -> None:
+def render(repos, findings, decisions, rubric, index_cfg, claimed=None) -> None:
     S = rubric["settings"]
     cat_order = S["category_order"]
     order = S.get("tabs") or list(TABS)
@@ -581,10 +581,12 @@ def render(repos, findings, decisions, rubric, index_cfg, started=None) -> None:
     status = lambda f: dec(f).get("status", "open")
     surf = S.get("always_surface") or {}
     surfaces = lambda f: f.category in surf and SEV_RANK[f.severity] >= SEV_RANK[surf[f.category]]
-    in_queue = lambda f: status(f) == "open" and (f.repo in active or surfaces(f))
+    claimed = claimed or {}     # code -> the To do item its branch belongs to: shown there, not in Queue or Lost work too
+    in_queue = lambda f: status(f) == "open" and f.code not in claimed and (f.repo in active or surfaces(f))
     queue = sorted([f for f in findings if in_queue(f)], key=rank)
     review = sorted([f for f in findings if status(f) == "approved"], key=rank)
-    lost = sorted([f for f in findings if f.category == "lost-work" and f.check != "todo-debt" and status(f) in ("open", "approved")], key=rank)
+    lost = sorted([f for f in findings if f.category == "lost-work" and f.check != "todo-debt" and f.code not in claimed
+                   and status(f) in ("open", "approved")], key=rank)
     clean = sorted([f for f in findings if f.category == "reuse" and status(f) == "open"], key=rank)
     today = date.today()
     # findings on the public sites' dependency list (index isn't graded, so it has no report page) link to that list
@@ -932,9 +934,8 @@ def render(repos, findings, decisions, rubric, index_cfg, started=None) -> None:
                  for n, r in repos.items()}
     (HERE / "findings.json").write_text(json.dumps(
         {"graded": today.isoformat(), "stamp": stamp, "repos": repo_info, "toolbox": toolbox,
-         "work_started": started or {},     # To do items being worked on: ID -> branches (work_lists.claim)
          "grades": {n: {"score": s, "grade": g} for n, (s, g) in grades.items()},
-         "findings": [{**asdict(f), "status": status(f), "active": f.repo in active, "in_queue": in_queue(f), "pr": dec(f).get("pr"),
+         "findings": [{**asdict(f), "status": status(f), "active": f.repo in active, "in_queue": in_queue(f), "claimed": claimed.get(f.code), "pr": dec(f).get("pr"),
                        "first_seen": str(seen(f)), "age": age(f), "due_in": due_in(f), "overdue": overdue(f)} for f in sorted(findings, key=rank)]},
         indent=1))
 
@@ -964,9 +965,9 @@ def main(scan_dir: str) -> None:
     import deps                          # libraries with known vulnerabilities (OSV); read-only
     findings += deps.check(scan, repos, index_cfg, rubric)
     findings = [f for f in findings if keep_finding(f, repos, retired)]
-    findings, started = work_lists.claim(index_cfg, scan, findings)   # a To do item's own branch isn't reported twice
     decisions = save_tasks(load_tasks(), findings, str(rubric["settings"].get("history_start", "")) or None, retired)
-    render(repos, findings, decisions, rubric, index_cfg, started)
+    claimed = work_lists.claim(index_cfg, scan, findings, index_cfg["sprint_log"])   # a To do item's own branch isn't listed twice
+    render(repos, findings, decisions, rubric, index_cfg, claimed)
     print(f"graded {len(repos)} repos, {len(findings)} findings, "
           f"{sum(1 for f in findings if f.severity == 'critical')} critical")
 
