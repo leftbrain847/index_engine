@@ -152,7 +152,7 @@ def text(v) -> str:
 
 
 def ids(v) -> list[str]:
-    return [str(x) for x in v] if isinstance(v, list) else [str(v)] if isinstance(v, (str, int)) and v not in ("", True, False) else []
+    return [str(x) for x in v] if isinstance(v, list) else [str(v)] if isinstance(v, (str, int)) and not isinstance(v, bool) and v != "" else []
 
 
 def is_branch_of(branch: str, item_id: str) -> bool:

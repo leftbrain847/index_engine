@@ -195,7 +195,7 @@ def test_same_id_in_two_lists_stays_two_items(tmp_path):
 
 
 def test_the_closest_id_gets_the_branch_and_after_reaches_other_lists(tmp_path):
-    plans = {"a": {"repo": "r"}, "a_2": {"repo": "r"}, "w": {"status": "ready", "after": "idea"}, "n": {"status": "ready", "after": 5}}
+    plans = {"a": {"repo": "r"}, "a_2": {"repo": "r"}, "w": {"status": "ready", "after": "idea"}, "n": {"status": "ready", "after": 1}}
     for name, status in (("open", "idea"), ("done", "built")):
         scan = tmp_path / name
         scan.mkdir()
